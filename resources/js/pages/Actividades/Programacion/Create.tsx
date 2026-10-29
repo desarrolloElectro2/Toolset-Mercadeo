@@ -48,6 +48,13 @@ interface ProgramacionExistente {
     fechas: { fecha: string; id: number }[];
 }
 
+// Promotor de Promotoría (Electromillonaria) programado en la agencia ese mes; solo informativo
+interface PromotorAsignado {
+    id: number;
+    nombre: string;
+    cargo: string;
+}
+
 interface Props {
     regionales: string[];
     tipos: Item[];
@@ -114,6 +121,7 @@ export default function Create({ regionales, tipos, checklist, responsables, tip
     // Programación existente de la agencia en el mes (modo "agregar actividades")
     const [existente, setExistente] = useState<ProgramacionExistente | null>(null);
     const consultaExistente = useRef('');
+    const [promotores, setPromotores] = useState<PromotorAsignado[] | null>(null);
     const etiquetaMes = meses.find((m) => m.valor === data.mes)?.etiqueta ?? data.mes;
     const nombreAgencia = agencias.find((a) => a.codigo === data.agencia_id)?.nombre ?? '';
 
@@ -125,13 +133,17 @@ export default function Create({ regionales, tipos, checklist, responsables, tip
 
     const consultarExistente = (agencia: string, mes: string) => {
         setExistente(null);
+        setPromotores(null);
         const clave = `${agencia}|${mes}`;
         consultaExistente.current = clave;
         if (!agencia) return;
 
-        obtenerJson<{ programacion: ProgramacionExistente | null }>(url(`/actividades/datos/programacion?agencia=${encodeURIComponent(agencia)}&mes=${mes}`))
+        obtenerJson<{ programacion: ProgramacionExistente | null; promotores?: PromotorAsignado[] }>(
+            url(`/actividades/datos/programacion?agencia=${encodeURIComponent(agencia)}&mes=${mes}`),
+        )
             .then((respuesta) => {
                 if (consultaExistente.current !== clave) return; // respuesta de una consulta anterior
+                setPromotores(Array.isArray(respuesta?.promotores) ? respuesta.promotores : []);
                 // Solo cuenta como existente si trae sus fechas (nunca un objeto vacío)
                 const programacion = respuesta?.programacion && Array.isArray(respuesta.programacion.fechas) ? respuesta.programacion : null;
                 setExistente(programacion);
@@ -349,6 +361,24 @@ export default function Create({ regionales, tipos, checklist, responsables, tip
                                 ))}
                             </select>
                         </Campo>
+
+                        {promotores !== null && (
+                            <Campo etiqueta="Promotor asignado (Promotoría)">
+                                <p className="py-2 text-sm text-slate-700">
+                                    {promotores.length === 0 ? (
+                                        <span className="text-slate-400">Sin promotor programado en {etiquetaMes}</span>
+                                    ) : (
+                                        promotores.map((p, i) => (
+                                            <span key={p.id}>
+                                                {i > 0 && ', '}
+                                                <span className="font-medium">{p.nombre}</span>
+                                                {p.cargo && <span className="text-xs text-slate-400"> ({p.cargo})</span>}
+                                            </span>
+                                        ))
+                                    )}
+                                </p>
+                            </Campo>
+                        )}
                     </div>
                 </Seccion>
 

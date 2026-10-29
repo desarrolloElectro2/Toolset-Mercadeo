@@ -21,6 +21,12 @@ class PromotoriaController extends Controller
         return Inertia::render('Promotoria/Index', $this->promotoriaService->listar($request));
     }
 
+    // Calendario mensual de las visitas programadas
+    public function calendario(Request $request)
+    {
+        return Inertia::render('Promotoria/Calendario', $this->promotoriaService->calendario($request));
+    }
+
     public function create()
     {
         return Inertia::render('Promotoria/Form', $this->promotoriaService->datosFormulario());
@@ -42,21 +48,33 @@ class PromotoriaController extends Controller
 
     public function update(Request $request, PromotoriaProgramacion $programacion)
     {
-        $this->promotoriaService->actualizar($request, $programacion);
+        try {
+            $this->promotoriaService->actualizar($request, $programacion);
+        } catch (\DomainException $e) {
+            return back()->with('alerta', $e->getMessage());
+        }
 
         return back()->with('mensaje', "Programación #{$programacion->id} actualizada.");
     }
 
     public function destroy(PromotoriaProgramacion $programacion)
     {
-        $this->promotoriaService->eliminarProgramacion($programacion);
+        try {
+            $this->promotoriaService->eliminarProgramacion($programacion);
+        } catch (\DomainException $e) {
+            return back()->with('alerta', $e->getMessage());
+        }
 
         return redirect()->route('promotoria.index')->with('mensaje', "Programación #{$programacion->id} eliminada.");
     }
 
     public function destroyVisita(PromotoriaVisita $visita)
     {
-        $this->promotoriaService->eliminarVisita($visita);
+        try {
+            $this->promotoriaService->eliminarVisita($visita);
+        } catch (\DomainException $e) {
+            return back()->with('alerta', $e->getMessage());
+        }
 
         return back()->with('mensaje', 'Visita eliminada.');
     }

@@ -9,8 +9,8 @@ use Illuminate\Support\Facades\Log;
 
 /**
  * Empleados de la agencia desde Manager ERP (PostgreSQL, vista electro.vw_tercero). Solo lectura.
- *  - Activo:  activo = 1
- *  - Cargo:   ccargo (ncargo es su nombre)
+ *  - Activo:  activo = 1 y fecha_retiro = 9999-12-31 (otra fecha = retirado)
+ *  - Cargo:  ccargo (ncargo es su nombre)
  *  - Agencia: centro_costo_contrato = "CÓDIGO-NOMBRE" (ej. "10413-POPAYAN 6"); el código es agencia.codigo_manager / codagen
  *  - Datos:   ccnit (cédula), nombre, vendedor_cod
  * Se usa para el responsable evento (según el tipo) y los asesores de planta / externos.
@@ -29,6 +29,9 @@ class ResponsableAgenciaService
         'planta'   => 'E057', // VT TIPO 1 JL&RB (actividades en agencia)
         'externos' => 'E058', // VT TIPO 2 JL&RB (actividades en correría)
     ];
+
+    /** Empleado vigente en vw_tercero: "activo" solo indica tercero activo, por eso se exige también que no tenga retiro (sn_empleado no se valida: hay asesores vigentes sin esa marca) */
+    private const EMPLEADO_ACTIVO = "activo = 1 and fecha_retiro = '9999-12-31'";
 
     /** Empleados activos por agencia (codagen => filas), para consultar Manager una sola vez por petición */
     private array $empleados = [];
@@ -90,32 +93,6 @@ class ResponsableAgenciaService
     }
 
     /**
-     * Promotores activos (cargo con "PROMOT" en vw_tercero, de cualquier agencia), para la programación de visitas.
-     * El nombre del cargo trae la marca (ej. "PROMOTOR EPSON"). null si Manager no responde.
-     *
-     * @return array<int, array{cedula: string, nombre: string, cargo: string}>|null
-     */
-    public function promotores(): ?array
-    {
-        try {
-            $filas = DB::connection('mng')->select(
-                "select trim(ccnit) as cedula, trim(nombre) as nombre, trim(ncargo) as cargo
-                   from electro.vw_tercero
-                  where activo = 1 and ncargo ilike '%promot%' and ncargo not ilike 'director%'
-                  order by nombre"
-            );
-        } catch (\Throwable $e) {
-            Log::error('No se pudieron consultar los promotores en Manager: '.$e->getMessage());
-
-            return null;
-        }
-
-        return collect($filas)->unique('cedula')
-            ->map(fn ($f) => ['cedula' => $f->cedula, 'nombre' => $this->limpiarNombre($f->nombre), 'cargo' => $f->cargo])
-            ->values()->all();
-    }
-
-    /**
      * Nombres de varios empleados en una sola consulta (reportes). Si Manager no responde, cada uno queda con su cédula.
      *
      * @return array<string, string>  cédula => nombre
@@ -161,7 +138,7 @@ class ResponsableAgenciaService
             $filas = DB::connection('mng')->select(
                 'select trim(ccargo) as cargo, trim(ccnit) as cedula, trim(nombre) as nombre, trim(vendedor_cod) as vendedor
                    from electro.vw_tercero
-                  where activo = 1
+                  where '.self::EMPLEADO_ACTIVO.'
                     and trim(ccargo) in ('.$this->marcadores($cargos).')
                     and split_part(trim(centro_costo_contrato), \'-\', 1) in ('.$this->marcadores($centros).')
                   order by nombre',

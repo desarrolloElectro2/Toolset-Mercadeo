@@ -3,6 +3,7 @@ import { FormEvent, KeyboardEvent, useMemo, useState } from 'react';
 import Campo, { inputClass } from '@/components/Campo';
 import { IconoPromotoria } from '@/components/Iconos';
 import ModalConfirmar from '@/components/ModalConfirmar';
+import PestanasPromotoria from '@/components/promotoria/PestanasPromotoria';
 import Seccion from '@/components/Seccion';
 import SelectBuscable from '@/components/SelectBuscable';
 import { useCan } from '@/hooks/useCan';
@@ -21,6 +22,13 @@ interface Lugar extends Agencia {
     satelite: boolean;
 }
 
+/** Zona de Interelec con los departamentos y ciudades que cubre */
+interface Zona {
+    id: string;
+    nombre: string;
+    departamentos: { nombre: string; ciudades: string[] }[];
+}
+
 interface VisitaGuardada {
     id: number;
     fecha: string;
@@ -33,11 +41,14 @@ interface VisitaGuardada {
 
 interface Props {
     dependencias: Opcion[];
+    /** Franjas horarias de dos horas ("0820-1020" => "08:20 - 10:20") */
     jornadas: Opcion[];
+    /** Etiqueta de toda jornada, incluidas las anteriores (MANANA / TARDE) de visitas ya guardadas */
+    etiquetasJornada: Record<string, string>;
     regionales: string[];
     promotores: { cedula: string; nombre: string; cargo: string }[];
     promotoresError: string | null;
-    zonas: { id: string; nombre: string }[];
+    zonas: Zona[];
     /** null = programación nueva */
     programacion: {
         id: number;
@@ -46,13 +57,15 @@ interface Props {
         promotor_cedula: string;
         regional: string;
         agencia_id: string;
+        /** Plan de trabajo cerrado por el promotor: solo consulta */
+        cerrada: boolean;
         lugares: Lugar[];
         agencias: Agencia[];
         visitas: VisitaGuardada[];
     } | null;
 }
 
-/** Visita agregada en el formulario; lugar = agencia (Electromillonaria) o zona (Interelec) */
+/** Visita agregada en el formulario; jornada = franja horaria; lugar = agencia (Electromillonaria) o zona (Interelec) */
 interface Visita {
     fecha: string;
     jornada: string;
@@ -86,8 +99,34 @@ function formatearFecha(fecha: string): [string, string] {
     return [`${dos(dia)}/${dos(mes)}/${anio}`, new Date(anio, mes - 1, dia).toLocaleDateString('es-CO', { weekday: 'long' })];
 }
 
-// Por fecha y, en el mismo día, la mañana antes que la tarde
-const ordenar = (lista: Visita[]) => [...lista].sort((a, b) => (a.fecha + (a.jornada === 'TARDE' ? 1 : 0)).localeCompare(b.fecha + (b.jornada === 'TARDE' ? 1 : 0)));
+// Por fecha y, en el mismo día, por hora de la franja ("0820-1020" < "1020-1220"); las jornadas anteriores van donde empiezan
+const ANTERIORES: Record<string, string> = { MANANA: '0820-1020', TARDE: '1420-1620' };
+const claveOrden = (v: Visita) => `${v.fecha}|${ANTERIORES[v.jornada] ?? v.jornada}`;
+const ordenar = (lista: Visita[]) => [...lista].sort((a, b) => claveOrden(a).localeCompare(claveOrden(b)));
+
+// "NARIÑO: IPIALES, PASTO · PUTUMAYO: MOCOA"
+const resumenZona = (zona: Zona | undefined) => zona?.departamentos.map((d) => `${d.nombre}: ${d.ciudades.join(', ')}`).join(' · ') ?? '';
+
+/** Departamentos y ciudades de la zona escogida */
+function MunicipiosZona({ zona }: { zona: Zona | undefined }) {
+    if (!zona) return null;
+    if (zona.departamentos.length === 0) {
+        return <p className="mt-2 text-xs text-slate-400">La zona {zona.nombre} no tiene departamentos ni ciudades asignados en Interelec.</p>;
+    }
+    return (
+        <div className="mt-2 rounded-lg border border-slate-200 bg-white px-3 py-2">
+            <p className="mb-1.5 text-xs font-medium text-slate-500">Departamentos y ciudades de la zona {zona.nombre}</p>
+            <div className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                {zona.departamentos.map((d) => (
+                    <div key={d.nombre} className="text-sm">
+                        <span className="font-semibold text-slate-700">{d.nombre}</span>
+                        <span className="text-slate-500"> — {d.ciudades.join(', ')}</span>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+}
 
 async function obtenerJson<T>(ruta: string): Promise<T> {
     const respuesta = await fetch(ruta, { headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
@@ -95,10 +134,10 @@ async function obtenerJson<T>(ruta: string): Promise<T> {
     return respuesta.json();
 }
 
-export default function Form({ dependencias, jornadas, regionales, promotores, promotoresError, zonas, programacion }: Props) {
+export default function Form({ dependencias, jornadas, etiquetasJornada, regionales, promotores, promotoresError, zonas, programacion }: Props) {
     const can = useCan();
     const editando = programacion !== null;
-    const soloLectura = editando && !can('vis_edit');
+    const soloLectura = editando && (!can('vis_edit') || programacion.cerrada);
     const meses = useMemo(() => {
         const lista = mesesDisponibles();
         // Al editar un mes que ya no está en la lista, se agrega para poder mostrarlo
@@ -145,9 +184,12 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
     const limites = limitesMes(data.mes);
     const opcionesLugar = electro
         ? lugares.map((l) => ({ valor: l.codigo, etiqueta: l.satelite ? `↳ ${l.nombre}` : l.nombre }))
-        : zonas.map((z) => ({ valor: z.id, etiqueta: z.nombre }));
+        : zonas.map((z) => ({ valor: z.id, etiqueta: z.nombre, detalle: z.departamentos.map((d) => d.nombre).join(', ') }));
+    const zona = (id: string) => (electro ? undefined : zonas.find((z) => z.id === id));
     const nombreLugar = (valor: string) => opcionesLugar.find((o) => o.valor === valor)?.etiqueta.replace('↳ ', '') ?? valor;
-    const etiquetaJornada = (valor: string) => jornadas.find((j) => j.valor === valor)?.etiqueta ?? valor;
+    const etiquetaJornada = (valor: string) => etiquetasJornada[valor] ?? valor;
+    // Franjas que ya tienen visita en la fecha de la fila de agregar
+    const franjasOcupadas = new Set(visitas.filter((v) => v.fecha === nueva.fecha).map((v) => v.jornada));
     const listo = electro ? lugares.length > 0 : data.dependencia !== '';
 
     // Cambiar mes o dependencia deja sin sentido las visitas agregadas
@@ -199,19 +241,19 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
 
     const agregar = () => {
         if (!nueva.fecha || !nueva.jornada || !nueva.lugar) {
-            setErrorNueva(`Escoja la fecha, la jornada y ${electro ? 'el lugar' : 'la zona'}.`);
+            setErrorNueva(`Escoja la fecha, la franja horaria y ${electro ? 'el lugar' : 'la zona'}.`);
             return;
         }
         if (nueva.fecha < limites.min || nueva.fecha > limites.max) {
             setErrorNueva('La fecha debe estar dentro del mes seleccionado.');
             return;
         }
-        if (visitas.some((v) => v.fecha === nueva.fecha && v.jornada === nueva.jornada)) {
-            setErrorNueva(`Ya hay una visita el ${formatearFecha(nueva.fecha)[0]} en la ${etiquetaJornada(nueva.jornada).toLowerCase()}.`);
+        if (franjasOcupadas.has(nueva.jornada)) {
+            setErrorNueva(`Ya hay una visita el ${formatearFecha(nueva.fecha)[0]} de ${etiquetaJornada(nueva.jornada)}.`);
             return;
         }
         setVisitas((prev) => ordenar([...prev, { ...nueva }]));
-        // Se conservan fecha y lugar para agregar rápido la otra jornada del mismo día
+        // Se conservan fecha y lugar para agregar rápido otra franja del mismo día
         setNueva((n) => ({ ...n, jornada: '', observacion: '' }));
         setErrorNueva(null);
     };
@@ -264,6 +306,8 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
         <AppLayout titulo={titulo} icono={<IconoPromotoria />}>
             <Head title={editando ? `Programación #${programacion.id}` : 'Nueva programación'} />
 
+            <PestanasPromotoria />
+
             <form onSubmit={guardar} className="space-y-4">
                 {Object.keys(errores).length > 0 && (
                     <p className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -271,8 +315,14 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
                     </p>
                 )}
                 {errorCarga && <p className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">{errorCarga}</p>}
-                {soloLectura && (
-                    <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">Consulta: no tiene permiso para editar visitas.</p>
+                {programacion?.cerrada ? (
+                    <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+                        El promotor ya cerró este plan de trabajo: no se puede modificar ni eliminar.
+                    </p>
+                ) : (
+                    soloLectura && (
+                        <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">Consulta: no tiene permiso para editar visitas.</p>
+                    )
                 )}
 
                 <Seccion titulo="Información general">
@@ -357,7 +407,7 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
                             {/* Agregar: fecha + jornada + lugar + observación */}
                             {!soloLectura && (
                                 <>
-                                    <div className="grid gap-3 rounded-lg border border-dashed border-blue-200 bg-blue-50/40 p-3 sm:grid-cols-[170px_140px_1fr_1fr_auto] sm:items-end">
+                                    <div className="grid gap-3 rounded-lg border border-dashed border-blue-200 bg-blue-50/40 p-3 sm:grid-cols-[170px_170px_1fr_1fr_auto] sm:items-end">
                                         <Campo etiqueta="Fecha visita" obligatorio>
                                             <input
                                                 type="date"
@@ -369,7 +419,7 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
                                                 className={inputClass}
                                             />
                                         </Campo>
-                                        <Campo etiqueta="Jornada" obligatorio>
+                                        <Campo etiqueta="Franja horaria" obligatorio>
                                             <select
                                                 value={nueva.jornada}
                                                 onChange={(e) => setNueva({ ...nueva, jornada: e.target.value })}
@@ -377,9 +427,11 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
                                                 className={inputClass}
                                             >
                                                 <option value="">SELECCIONE</option>
+                                                {/* Las franjas que ya tienen visita en la fecha escogida no se pueden repetir */}
                                                 {jornadas.map((j) => (
-                                                    <option key={j.valor} value={j.valor}>
+                                                    <option key={j.valor} value={j.valor} disabled={franjasOcupadas.has(j.valor)}>
                                                         {j.etiqueta}
+                                                        {franjasOcupadas.has(j.valor) ? ' (ocupada)' : ''}
                                                     </option>
                                                 ))}
                                             </select>
@@ -413,6 +465,7 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
                                         </button>
                                     </div>
                                     {errorNueva && <p className="mt-2 text-xs text-red-600">{errorNueva}</p>}
+                                    <MunicipiosZona zona={zona(nueva.lugar)} />
                                 </>
                             )}
 
@@ -425,7 +478,7 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
                                         <thead>
                                             <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
                                                 <th className="w-36 py-2 pr-3 font-medium">Fecha visita</th>
-                                                <th className="w-24 py-2 pr-3 font-medium">Jornada</th>
+                                                <th className="w-32 py-2 pr-3 font-medium">Franja horaria</th>
                                                 <th className="py-2 pr-3 font-medium">{electro ? 'Agencia / punto satélite' : 'Zona'}</th>
                                                 <th className="py-2 pr-3 font-medium">Observación visita</th>
                                                 <th className="w-24 py-2 pr-3 font-medium">Estado</th>
@@ -460,6 +513,7 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
                                                                     ))}
                                                                 </select>
                                                             )}
+                                                            {resumenZona(zona(v.lugar)) && <p className="mt-0.5 text-xs text-slate-400">{resumenZona(zona(v.lugar))}</p>}
                                                             {error && <p className="mt-0.5 text-xs text-red-600">{error}</p>}
                                                         </td>
                                                         <td className="py-2 pr-3">
@@ -502,7 +556,7 @@ export default function Form({ dependencias, jornadas, regionales, promotores, p
 
                 <div className="flex flex-wrap justify-between gap-2">
                     <div>
-                        {editando && can('vis_delete') && (
+                        {editando && can('vis_delete') && !programacion.cerrada && (
                             <button
                                 type="button"
                                 onClick={() => setEliminando('confirmar')}

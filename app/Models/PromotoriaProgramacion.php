@@ -11,8 +11,21 @@ class PromotoriaProgramacion extends Model
     public const ELECTROMILLONARIA = 'ELECTROMILLONARIA';
     public const INTERELEC = 'INTERELEC';
 
+    // Estado del plan de trabajo: el promotor lo cierra con foto y ubicación, y ya no se puede reabrir
+    public const ABIERTA = 'ABIERTA';
+    public const CERRADA = 'CERRADA';
+
     protected $connection = 'mysql';
     protected $table = 'promotoria_programaciones';
+
+    protected $casts = [
+        'cierre_fecha' => 'datetime',
+    ];
+
+    public function cerrada(): bool
+    {
+        return $this->estado === self::CERRADA;
+    }
 
     public function visitas(): HasMany
     {

@@ -11,6 +11,7 @@ class PromotoriaVisita extends Model
     public const MANANA = 'MANANA';
     public const TARDE = 'TARDE';
     public const PROGRAMADA = 'PROGRAMADA';
+    public const CERRADA = 'CERRADA'; // al cerrar el plan de trabajo
 
     protected $connection = 'mysql';
     protected $table = 'promotoria_visitas';

@@ -4,6 +4,7 @@ import { inputClass } from '@/components/Campo';
 import { IconoPromotoria } from '@/components/Iconos';
 import ModalConfirmar from '@/components/ModalConfirmar';
 import Paginacion from '@/components/Paginacion';
+import PestanasPromotoria from '@/components/promotoria/PestanasPromotoria';
 import SelectBuscable from '@/components/SelectBuscable';
 import { useCan } from '@/hooks/useCan';
 import AppLayout from '@/layouts/AppLayout';
@@ -76,6 +77,8 @@ export default function Index({ visitas, filtros, opciones }: Props) {
         <AppLayout titulo="Promotoría › Visitas" icono={<IconoPromotoria />}>
             <Head title="Promotoría" />
 
+            <PestanasPromotoria />
+
             <div className="rounded-lg border border-slate-200 bg-white p-6">
                 {/* Filtros + Nuevo */}
                 <div className="mb-4 grid gap-3 sm:grid-cols-[1fr_1fr_1.5fr_auto] sm:items-end">
@@ -128,7 +131,7 @@ export default function Index({ visitas, filtros, opciones }: Props) {
                         <thead>
                             <tr className="border-b border-slate-200 text-left text-slate-500">
                                 <th className="py-2 pr-3 font-medium">Fecha</th>
-                                <th className="py-2 pr-3 font-medium">Jornada</th>
+                                <th className="py-2 pr-3 font-medium">Franja horaria</th>
                                 <th className="py-2 pr-3 font-medium">Promotor</th>
                                 <th className="py-2 pr-3 font-medium">Dependencia</th>
                                 <th className="py-2 pr-3 font-medium">Agencia / zona</th>
@@ -155,13 +158,17 @@ export default function Index({ visitas, filtros, opciones }: Props) {
                                         <td className="py-3 pr-3 text-slate-600">{v.observacion || '—'}</td>
                                         <td className="py-3">
                                             <div className="flex justify-end gap-2">
+                                                {/* Plan de trabajo cerrado por el promotor: solo consulta */}
+                                                {v.estado === 'CERRADA' && (
+                                                    <span className="self-center rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">Cerrado</span>
+                                                )}
                                                 <Link
                                                     href={url(`/promotoria/${v.programacionId}/editar`)}
                                                     className={`${botonAccion} border-blue-200 bg-blue-50 text-blue-700 hover:border-blue-300 hover:bg-blue-100`}
                                                 >
-                                                    {can('vis_edit') ? 'Editar' : 'Ver'}
+                                                    {can('vis_edit') && v.estado !== 'CERRADA' ? 'Editar' : 'Ver'}
                                                 </Link>
-                                                {can('vis_delete') && (
+                                                {can('vis_delete') && v.estado !== 'CERRADA' && (
                                                     <button
                                                         type="button"
                                                         onClick={() => setPorEliminar(v)}

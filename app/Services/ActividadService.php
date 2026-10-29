@@ -65,7 +65,7 @@ class ActividadService
         ];
     }
 
-    // Consulta de la lista con todos sus filtros (mes y búsqueda incluidos), ordenada por fecha
+    // Consulta de la lista con todos sus filtros (mes y búsqueda incluidos), la más reciente primero
     public function consultaLista(array $filtros)
     {
         return $this->consultaFiltrada($filtros)
@@ -74,8 +74,7 @@ class ActividadService
                 $q->whereBetween('a.fecha', [$inicio->toDateString(), $inicio->copy()->endOfMonth()->toDateString()]);
             })
             ->when($filtros['buscar'] !== '', fn ($q) => $this->filtrarBusqueda($q, $filtros['buscar']))
-            ->orderBy('a.fecha')
-            ->orderBy('a.id');
+            ->orderByDesc('a.id');
     }
 
     // Página del calendario: solo las opciones de filtros; los eventos se piden por rango (eventosCalendario)

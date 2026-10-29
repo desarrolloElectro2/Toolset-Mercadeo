@@ -42,6 +42,14 @@ class MarcaFotoService
      */
     public function marcar(UploadedFile $archivo, Request $request, Actividad $actividad, string $titulo): void
     {
+        $this->marcarConReferencia($archivo, $request, $titulo, $this->actividad($actividad));
+    }
+
+    /**
+     * Igual que marcar(), con la tercera línea de la marca dada (ej. "Plan de trabajo #5 · PROMOTOR · OCTUBRE 2026").
+     */
+    public function marcarConReferencia(UploadedFile $archivo, Request $request, string $titulo, string $referencia): void
+    {
         $ruta = $archivo->getRealPath();
         $tipo = @exif_imagetype($ruta);
         if (! in_array($tipo, [IMAGETYPE_JPEG, IMAGETYPE_PNG], true)) {
@@ -60,14 +68,14 @@ class MarcaFotoService
             $lineas = [
                 $titulo.' · '.now()->format('d/m/Y h:i:s a'),
                 $this->ubicacion($request, $exif),
-                $this->actividad($actividad),
+                $referencia,
             ];
             $this->escribir($imagen, $lineas);
 
             $tipo === IMAGETYPE_JPEG ? imagejpeg($imagen, $ruta, 88) : imagepng($imagen, $ruta, 6);
             imagedestroy($imagen);
         } catch (\Throwable $e) {
-            Log::warning("No se pudo marcar la foto de la actividad #{$actividad->id}: ".$e->getMessage());
+            Log::warning("No se pudo marcar la foto ({$referencia}): ".$e->getMessage());
         }
     }
 

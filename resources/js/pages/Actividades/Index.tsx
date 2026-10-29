@@ -248,7 +248,7 @@ export default function Index({ actividades, filtros, opciones }: Props) {
                                     </th>
                                 )}
                                 <th className="py-2 pr-3 font-medium">ID</th>
-                                <th className="py-2 pr-3 font-medium">Fecha</th>
+                                <th className="py-2 pr-3 font-medium">Fecha Actividad</th>
                                 <th className="py-2 pr-3 font-medium">Regional</th>
                                 <th className="py-2 pr-3 font-medium">Agencia</th>
                                 <th className="py-2 pr-3 font-medium">Municipio</th>
@@ -257,7 +257,6 @@ export default function Index({ actividades, filtros, opciones }: Props) {
                                 <th className="py-2 pr-3 font-medium">Inicio</th>
                                 <th className="py-2 pr-3 text-right font-medium whitespace-nowrap">Presupuesto</th>
                                 <th className="py-2 pr-3 font-medium">Estado</th>
-                                <th className="py-2 pr-3 font-medium">Creada por</th>
                                 <th className="py-2 pr-3 font-medium">Fecha creación</th>
                                 <th className="py-2"></th>
                             </tr>
@@ -299,7 +298,6 @@ export default function Index({ actividades, filtros, opciones }: Props) {
                                         <td className="py-3 pr-3">
                                             <EstadoActividad estado={a.estado} estados={opciones.estados} />
                                         </td>
-                                        <td className="py-3 pr-3 text-slate-600">{a.creadoPor}</td>
                                         <td className="py-3 pr-3 whitespace-nowrap text-slate-600">
                                             {creadoEn ? (
                                                 <>

@@ -4,14 +4,17 @@ namespace App\Http\Controllers;
 
 use App\Models\ActividadProgramacion;
 use App\Services\ProgramacionActividadService;
+use App\Services\PromotoriaService;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
 // El controlador solo recibe la petición, llama al servicio y responde.
 class ProgramacionActividadController extends Controller
 {
-    public function __construct(private ProgramacionActividadService $programacionService)
-    {
+    public function __construct(
+        private ProgramacionActividadService $programacionService,
+        private PromotoriaService $promotoriaService,
+    ) {
     }
 
     // Formulario de programación mensual (?programacion=ID abre con esa agencia y mes para agregar actividades)
@@ -63,6 +66,11 @@ class ProgramacionActividadController extends Controller
     {
         return response()->json([
             'programacion' => $this->programacionService->programacionExistente(
+                (string) $request->query('agencia'),
+                (string) $request->query('mes'),
+            ),
+            // Solo informativo: promotores de Promotoría (Electromillonaria) en la agencia ese mes
+            'promotores' => $this->promotoriaService->promotoresDeAgencia(
                 (string) $request->query('agencia'),
                 (string) $request->query('mes'),
             ),

@@ -29,6 +29,8 @@ class UsuarioService
                 ->orWhere('nombre', 'like', "%{$busqueda}%")))
             ->when($perfil === 'con', fn ($q) => $q->where('nivel_mercadeo', '<>', 0))
             ->when($perfil === 'sin', fn ($q) => $q->where('nivel_mercadeo', 0))
+            // El más reciente primero (fecha de creación en toolset_perf)
+            ->orderByRaw('COALESCE(user_created_at, user_fec_new) DESC')
             ->orderBy('nombre')
             ->paginate(self::POR_PAGINA)
             ->withQueryString();

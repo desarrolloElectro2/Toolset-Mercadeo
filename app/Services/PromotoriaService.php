@@ -5,6 +5,8 @@ namespace App\Services;
 use App\Models\Agencia;
 use App\Models\PromotoriaProgramacion;
 use App\Models\PromotoriaVisita;
+use App\Models\Rol;
+use App\Models\Usuario;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -16,7 +18,7 @@ use Illuminate\Validation\ValidationException;
  * Promotoría: programación mensual de visitas de un promotor (como "Programación zonas" de Interelec).
  *  - Electromillonaria: regional -> agencia principal; cada visita es en la agencia o en uno de sus puntos satélite.
  *  - Interelec: cada visita es en una zona (toolset_inter.rutas).
- * Cada día puede tener una visita en la mañana y otra en la tarde.
+ * Cada día puede tener una visita por franja horaria de dos horas (antes: mañana / tarde).
  */
 class PromotoriaService
 {
@@ -29,11 +31,25 @@ class PromotoriaService
         PromotoriaProgramacion::INTERELEC         => 'INTERELEC',
     ];
 
-    public const JORNADAS = [PromotoriaVisita::MANANA => 'Mañana', PromotoriaVisita::TARDE => 'Tarde'];
+    /** Franjas horarias de dos horas que se pueden escoger para una visita */
+    public const JORNADAS = [
+        '0820-1020' => '08:20 - 10:20',
+        '1020-1220' => '10:20 - 12:20',
+        '1220-1420' => '12:20 - 14:20',
+        '1420-1620' => '14:20 - 16:20',
+        '1620-1820' => '16:20 - 18:20',
+    ];
 
-    public function __construct(private ResponsableAgenciaService $empleadosService)
+    /** Jornadas de las visitas guardadas antes de las franjas: se siguen mostrando y aceptando al editar */
+    private const JORNADAS_ANTERIORES = [PromotoriaVisita::MANANA => 'Mañana', PromotoriaVisita::TARDE => 'Tarde'];
+
+    public static function etiquetaJornada(string $jornada): string
     {
+        return self::JORNADAS[$jornada] ?? self::JORNADAS_ANTERIORES[$jornada] ?? $jornada;
     }
+
+    /** Nombre del perfil de mercadeo (roles.nombre) cuyos usuarios se listan como promotores */
+    private const PERFIL_PROMOTOR = 'PROMOTOR';
 
     // ---------------------------------------------------------------- Lista
 
@@ -46,33 +62,20 @@ class PromotoriaService
             'promotor'    => (string) $request->query('promotor', ''),
         ];
 
-        $visitas = PromotoriaVisita::query()
-            ->from('promotoria_visitas as v')
-            ->join('promotoria_programaciones as p', 'p.id', '=', 'v.programacion_id')
-            ->select(['v.*', 'p.dependencia', 'p.promotor_cedula', 'p.promotor_nombre', 'p.promotor_cargo', 'p.anio', 'p.mes'])
-            ->when(preg_match('/^\d{4}-\d{2}$/', $filtros['mes']) === 1, function ($q) use ($filtros) {
-                [$anio, $mes] = array_map('intval', explode('-', $filtros['mes']));
-                $q->where('p.anio', $anio)->where('p.mes', $mes);
-            })
-            ->when($filtros['dependencia'] !== '', fn ($q) => $q->where('p.dependencia', $filtros['dependencia']))
-            ->when($filtros['promotor'] !== '', fn ($q) => $q->where('p.promotor_cedula', $filtros['promotor']))
-            ->orderBy('v.fecha')
-            ->orderByRaw("v.jornada = 'TARDE'")
-            ->orderBy('p.promotor_nombre')
-            ->paginate(self::POR_PAGINA)
-            ->withQueryString();
+        // La más reciente primero
+        $visitas = $this->consultaVisitas($filtros)->orderByDesc('v.id')->paginate(self::POR_PAGINA)->withQueryString();
 
-        $agencias = Agencia::query()->whereIn('codagen', collect($visitas->items())->pluck('agencia_id')->filter()->unique())->pluck('agennom', 'codagen');
+        $agencias = $this->nombresAgencias(collect($visitas->items()));
 
         $visitas->through(fn (PromotoriaVisita $v) => [
             'id'             => $v->id,
             'programacionId' => $v->programacion_id,
             'fecha'          => $v->fecha->format('Y-m-d'),
-            'jornada'        => self::JORNADAS[$v->jornada] ?? $v->jornada,
+            'jornada'        => self::etiquetaJornada($v->jornada),
             'dependencia'    => self::DEPENDENCIAS[$v->dependencia] ?? $v->dependencia,
             'promotor'       => $v->promotor_nombre,
             'cargo'          => $v->promotor_cargo,
-            'lugar'          => $v->agencia_id ? ($agencias[$v->agencia_id] ?? $v->agencia_id) : (string) $v->ruta_nombre,
+            'lugar'          => $this->lugarVisita($v, $agencias),
             'observacion'    => (string) $v->observacion,
             'estado'         => $v->estado,
         ]);
@@ -82,6 +85,76 @@ class PromotoriaService
             'filtros'  => $filtros,
             'opciones' => $this->opcionesFiltros(),
         ];
+    }
+
+    // ---------------------------------------------------------------- Calendario
+
+    /** Visitas de un mes para la vista de calendario (sin paginar: es un solo mes) */
+    public function calendario(Request $request): array
+    {
+        $mes = (string) $request->query('mes', '');
+        // El calendario siempre muestra un mes: con mes=todos o un mes inválido se usa el actual
+        if (preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $mes) !== 1) {
+            $mes = now()->format('Y-m');
+        }
+
+        $filtros = [
+            'mes'         => $mes,
+            'dependencia' => (string) $request->query('dependencia', ''),
+            'promotor'    => (string) $request->query('promotor', ''),
+        ];
+
+        $visitas = $this->consultaVisitas($filtros)
+            ->orderBy('v.fecha')
+            // Por hora de la franja; las jornadas anteriores van en la franja donde empiezan
+            ->orderByRaw("CASE v.jornada WHEN 'MANANA' THEN '0820-1020' WHEN 'TARDE' THEN '1420-1620' ELSE v.jornada END")
+            ->orderBy('p.promotor_nombre')
+            ->get();
+        $agencias = $this->nombresAgencias($visitas);
+
+        return [
+            'mes'      => $mes,
+            'filtros'  => $filtros,
+            'opciones' => $this->opcionesFiltros(),
+            'visitas'  => $visitas->map(fn (PromotoriaVisita $v) => [
+                'id'             => $v->id,
+                'programacionId' => $v->programacion_id,
+                'fecha'          => $v->fecha->format('Y-m-d'),
+                'jornada'        => self::etiquetaJornada($v->jornada),
+                'dependencia'    => $v->dependencia,
+                'promotor'       => $v->promotor_nombre,
+                'lugar'          => $this->lugarVisita($v, $agencias),
+                'observacion'    => (string) $v->observacion,
+                'estado'         => $v->estado,
+            ])->values(),
+        ];
+    }
+
+    /** Visitas con los datos de su programación, filtradas por mes ("YYYY-MM"; otro valor no filtra), dependencia y promotor */
+    private function consultaVisitas(array $filtros)
+    {
+        return PromotoriaVisita::query()
+            ->from('promotoria_visitas as v')
+            ->join('promotoria_programaciones as p', 'p.id', '=', 'v.programacion_id')
+            ->select(['v.*', 'p.dependencia', 'p.promotor_cedula', 'p.promotor_nombre', 'p.promotor_cargo', 'p.anio', 'p.mes'])
+            ->when(preg_match('/^\d{4}-\d{2}$/', $filtros['mes']) === 1, function ($q) use ($filtros) {
+                [$anio, $mes] = array_map('intval', explode('-', $filtros['mes']));
+                $q->where('p.anio', $anio)->where('p.mes', $mes);
+            })
+            ->when($filtros['dependencia'] !== '', fn ($q) => $q->where('p.dependencia', $filtros['dependencia']))
+            ->when($filtros['promotor'] !== '', fn ($q) => $q->where('p.promotor_cedula', $filtros['promotor']));
+    }
+
+    // codagen => nombre de las agencias de las visitas
+    public function nombresAgencias($visitas)
+    {
+        return Agencia::query()->whereIn('codagen', collect($visitas)->pluck('agencia_id')->filter()->unique())->pluck('agennom', 'codagen');
+    }
+
+    // Electromillonaria visita una agencia; Interelec, una zona
+    public function lugarVisita(PromotoriaVisita $v, $agencias): string
+    {
+        return $v->agencia_id ? (string) ($agencias[$v->agencia_id] ?? $v->agencia_id) : (string) $v->ruta_nombre;
     }
 
     private function opcionesFiltros(): array
@@ -100,27 +173,74 @@ class PromotoriaService
         ];
     }
 
+    // ---------------------------------------------------------------- Consulta desde Actividades
+
+    /**
+     * Promotores de Electromillonaria programados en la agencia en el mes ("YYYY-MM"), como información
+     * al programar actividades: la agencia es la principal de la programación o uno de sus lugares de visita.
+     */
+    public function promotoresDeAgencia(string $codagen, string $mes): array
+    {
+        if ($codagen === '' || preg_match('/^\d{4}-\d{2}$/', $mes) !== 1) {
+            return [];
+        }
+        [$anio, $numeroMes] = array_map('intval', explode('-', $mes));
+
+        return PromotoriaProgramacion::query()
+            ->where('dependencia', PromotoriaProgramacion::ELECTROMILLONARIA)
+            ->where('anio', $anio)->where('mes', $numeroMes)
+            ->where(fn ($q) => $q->where('agencia_id', $codagen)->orWhereHas('visitas', fn ($v) => $v->where('agencia_id', $codagen)))
+            ->orderBy('promotor_nombre')
+            ->get(['id', 'promotor_nombre', 'promotor_cargo'])
+            ->map(fn (PromotoriaProgramacion $p) => ['id' => $p->id, 'nombre' => $p->promotor_nombre, 'cargo' => (string) $p->promotor_cargo])
+            ->all();
+    }
+
     // ---------------------------------------------------------------- Formulario
 
     /** Datos del formulario de crear / editar / consultar una programación */
     public function datosFormulario(?PromotoriaProgramacion $programacion = null): array
     {
-        $promotores = $this->empleadosService->promotores();
+        $promotores = $this->promotores();
+        $sinPromotores = $promotores === [];
 
-        // El promotor de la programación sigue apareciendo aunque ya no esté activo en Manager
-        if ($programacion && $promotores !== null && ! collect($promotores)->contains('cedula', $programacion->promotor_cedula)) {
+        // El promotor de la programación sigue apareciendo aunque ya no tenga el perfil o esté inactivo
+        if ($programacion && ! collect($promotores)->contains('cedula', $programacion->promotor_cedula)) {
             $promotores[] = ['cedula' => $programacion->promotor_cedula, 'nombre' => $programacion->promotor_nombre, 'cargo' => (string) $programacion->promotor_cargo];
         }
 
         return [
             'dependencias'    => collect(self::DEPENDENCIAS)->map(fn ($e, $v) => ['valor' => $v, 'etiqueta' => $e])->values(),
             'jornadas'        => collect(self::JORNADAS)->map(fn ($e, $v) => ['valor' => $v, 'etiqueta' => $e])->values(),
+            // Para mostrar también las visitas guardadas con las jornadas anteriores (mañana / tarde)
+            'etiquetasJornada' => self::JORNADAS + self::JORNADAS_ANTERIORES,
             'regionales'      => $this->regionales(),
-            'promotores'      => $promotores ?? [],
-            'promotoresError' => $promotores === null ? 'No se pudieron consultar los promotores en Manager. Intente de nuevo en unos minutos.' : null,
+            'promotores'      => $promotores,
+            'promotoresError' => $sinPromotores ? 'No hay usuarios activos con perfil de promotor. Asigne el perfil en Configuración > Usuarios.' : null,
             'zonas'           => $this->zonas(),
             'programacion'    => $programacion ? $this->paraFormulario($programacion) : null,
         ];
+    }
+
+    /**
+     * Usuarios activos con el perfil de mercadeo PROMOTOR asignado.
+     * Se identifican por cédula (como en las programaciones guardadas) y el cargo sale de toolset_perf.cargos.
+     *
+     * @return array<int, array{cedula: string, nombre: string, cargo: string}>
+     */
+    private function promotores(): array
+    {
+        $perfiles = Rol::query()->where('nombre', self::PERFIL_PROMOTOR)->pluck('id');
+
+        return Usuario::query()
+            ->leftJoin('cargos as c', 'c.id', '=', 'usuarios.cargo')
+            ->whereIn('usuarios.nivel_mercadeo', $perfiles)
+            ->where('usuarios.useractivo', '1')
+            ->orderBy('usuarios.nombre')
+            ->get([DB::raw('trim(usuarios.cedula) as cedula'), 'usuarios.nombre', 'c.nomcargo as cargo'])
+            ->map(fn ($u) => ['cedula' => (string) $u->cedula, 'nombre' => trim((string) $u->nombre), 'cargo' => trim((string) $u->cargo)])
+            ->unique('cedula') // una persona puede tener más de un usuario
+            ->values()->all();
     }
 
     private function paraFormulario(PromotoriaProgramacion $p): array
@@ -132,6 +252,8 @@ class PromotoriaService
             'promotor_cedula' => $p->promotor_cedula,
             'regional'        => (string) $p->regional,
             'agencia_id'      => (string) $p->agencia_id,
+            // Un plan de trabajo cerrado por el promotor ya no se edita
+            'cerrada'         => $p->cerrada(),
             // Los lugares de la agencia principal (para el select de cada día)
             'lugares'         => $p->agencia_id ? $this->lugares((string) $p->agencia_id) : [],
             'agencias'        => $p->regional ? $this->agenciasPrincipales((string) $p->regional) : [],
@@ -179,11 +301,26 @@ class PromotoriaService
         return collect([['codigo' => $principal->codagen, 'nombre' => $principal->agennom, 'satelite' => false]])->merge($satelites)->all();
     }
 
-    // Zonas de Interelec (toolset_inter.rutas)
+    // Zonas de Interelec (toolset_inter.rutas) con sus departamentos y ciudades (toolset_inter.ruta_zonas)
     private function zonas(): array
     {
-        return DB::connection('toolset_inter')->table('rutas')->orderBy('nombre')->get(['id', 'nombre'])
-            ->map(fn ($r) => ['id' => (string) $r->id, 'nombre' => $r->nombre])->all();
+        $conexion = DB::connection('toolset_inter');
+
+        $municipios = $conexion->table('ruta_zonas as z')
+            ->join('departamentos as d', 'd.id', '=', 'z.departamento_id')
+            ->join('ciudades as c', 'c.id', '=', 'z.ciudad_id')
+            ->orderBy('d.nombre')->orderBy('c.nombre')
+            ->get(['z.ruta_id', 'd.nombre as departamento', 'c.nombre as ciudad'])
+            ->groupBy('ruta_id');
+
+        return $conexion->table('rutas')->orderBy('nombre')->get(['id', 'nombre'])
+            ->map(fn ($r) => [
+                'id'            => (string) $r->id,
+                'nombre'        => $r->nombre,
+                'departamentos' => collect($municipios[$r->id] ?? [])->groupBy('departamento')
+                    ->map(fn ($ciudades, $departamento) => ['nombre' => $departamento, 'ciudades' => $ciudades->pluck('ciudad')->unique()->values()->all()])
+                    ->values()->all(),
+            ])->all();
     }
 
     private function regionales(): array
@@ -201,6 +338,8 @@ class PromotoriaService
 
     public function actualizar(Request $request, PromotoriaProgramacion $programacion): PromotoriaProgramacion
     {
+        $this->exigirAbierta($programacion);
+
         return $this->guardar($request, $programacion);
     }
 
@@ -212,7 +351,7 @@ class PromotoriaService
         $electro = $datos['dependencia'] === PromotoriaProgramacion::ELECTROMILLONARIA;
         $coduser = (string) $request->user()->coduser;
 
-        $promotor = collect($this->empleadosService->promotores() ?? [])->firstWhere('cedula', $datos['promotor_cedula'])
+        $promotor = collect($this->promotores())->firstWhere('cedula', $datos['promotor_cedula'])
             ?? ['nombre' => $programacion->promotor_nombre, 'cargo' => $programacion->promotor_cargo];
         $zonas = collect($this->zonas())->pluck('nombre', 'id');
 
@@ -274,7 +413,7 @@ class PromotoriaService
             'agencia_id'            => [$electro ? 'required' : 'nullable', 'string', 'max:6'],
             'visitas'               => ['required', 'array', 'min:1'],
             'visitas.*.fecha'       => ['required', 'date_format:Y-m-d'],
-            'visitas.*.jornada'     => ['required', Rule::in(array_keys(self::JORNADAS))],
+            'visitas.*.jornada'     => ['required', Rule::in([...array_keys(self::JORNADAS), ...array_keys(self::JORNADAS_ANTERIORES)])],
             'visitas.*.agencia_id'  => [$electro ? 'required' : 'nullable', 'string', 'max:6'],
             'visitas.*.ruta_id'     => [$electro ? 'nullable' : 'required', 'integer'],
             'visitas.*.observacion' => ['nullable', 'string', 'max:1000'],
@@ -309,10 +448,7 @@ class PromotoriaService
                 $errores['mes'] = 'No se puede programar un mes que ya pasó.';
             }
 
-            $promotores = $this->empleadosService->promotores();
-            if ($promotores === null) {
-                $errores['promotor_cedula'] = 'No se pudo validar el promotor en Manager. Intente de nuevo.';
-            } elseif (! collect($promotores)->contains('cedula', $datos['promotor_cedula'])) {
+            if (! collect($this->promotores())->contains('cedula', $datos['promotor_cedula'])) {
                 $errores['promotor_cedula'] = 'El promotor no es válido.';
             }
 
@@ -341,7 +477,7 @@ class PromotoriaService
             if ($fecha->year !== $anio || $fecha->month !== $mes) {
                 $errores["visitas.$i.fecha"] = 'La fecha no pertenece al mes seleccionado.';
             } elseif (in_array($clave, $vistas, true)) {
-                $errores["visitas.$i.fecha"] = 'Ya hay una visita en esa fecha y jornada.';
+                $errores["visitas.$i.fecha"] = 'Ya hay una visita en esa fecha y franja horaria.';
             }
             $vistas[] = $clave;
 
@@ -364,6 +500,10 @@ class PromotoriaService
 
     public function eliminarVisita(PromotoriaVisita $visita): void
     {
+        if ($visita->programacion) {
+            $this->exigirAbierta($visita->programacion);
+        }
+
         DB::connection('mysql')->transaction(function () use ($visita) {
             $programacion = $visita->programacion;
             $visita->delete();
@@ -377,10 +517,20 @@ class PromotoriaService
 
     public function eliminarProgramacion(PromotoriaProgramacion $programacion): void
     {
+        $this->exigirAbierta($programacion);
+
         DB::connection('mysql')->transaction(function () use ($programacion) {
             $programacion->visitas()->delete();
             $programacion->delete();
         });
+    }
+
+    // El plan de trabajo cerrado por el promotor no se puede modificar ni eliminar (no se reabre)
+    private function exigirAbierta(PromotoriaProgramacion $programacion): void
+    {
+        if ($programacion->cerrada()) {
+            throw new \DomainException("El plan de trabajo #{$programacion->id} ya fue cerrado por el promotor y no se puede modificar.");
+        }
     }
 
     public function etiquetaMes(string $valor): string

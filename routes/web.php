@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\ActividadController;
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\CierrePromotoriaController;
 use App\Http\Controllers\ConfiguracionController;
 use App\Http\Controllers\EjecucionActividadController;
 use App\Http\Controllers\EstadoActividadController;
@@ -95,6 +96,7 @@ Route::middleware('auth')->group(function () {
     // Promotoría: acc_promotoria para entrar al módulo y, además, el permiso de cada acción sobre las visitas
     Route::prefix('promotoria')->name('promotoria.')->middleware('can:acc_promotoria')->group(function () {
         Route::get('/', [PromotoriaController::class, 'index'])->middleware('can:vis_show')->name('index');
+        Route::get('/calendario', [PromotoriaController::class, 'calendario'])->middleware('can:vis_show')->name('calendario');
 
         Route::middleware('can:vis_create')->group(function () {
             Route::get('/crear', [PromotoriaController::class, 'create'])->name('create');
@@ -111,6 +113,14 @@ Route::middleware('auth')->group(function () {
             Route::delete('/{programacion}', [PromotoriaController::class, 'destroy'])->whereNumber('programacion')->name('destroy');
             Route::delete('/visitas/{visita}', [PromotoriaController::class, 'destroyVisita'])->whereNumber('visita')->name('visitas.destroy');
         });
+
+        // Cierre del plan de trabajo: vis_cierre (el promotor, sus planes) o vis_cierre_todos (consulta de todos);
+        // el servicio valida cuál aplica y que solo el promotor dueño del plan lo pueda cerrar
+        Route::get('/cierre', [CierrePromotoriaController::class, 'index'])->name('cierre.index');
+        Route::get('/cierre/{programacion}', [CierrePromotoriaController::class, 'show'])->whereNumber('programacion')->name('cierre.show');
+        Route::post('/cierre/{programacion}', [CierrePromotoriaController::class, 'store'])
+            ->whereNumber('programacion')->middleware('can:vis_cierre')->name('cierre.store');
+        Route::get('/cierre/{programacion}/foto', [CierrePromotoriaController::class, 'foto'])->whereNumber('programacion')->name('cierre.foto');
 
         // Datos para los selects dependientes (JSON)
         Route::get('/datos/agencias', [PromotoriaController::class, 'agencias'])->name('datos.agencias');

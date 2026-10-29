@@ -27,7 +27,7 @@ class PerfilService
         $roles = Rol::query()
             ->select(['id', 'nombre', 'permisos', 'updated_at'])
             ->when($busqueda !== '', fn ($q) => $q->where('nombre', 'like', "%{$busqueda}%"))
-            ->orderBy('nombre')
+            ->orderByDesc('id')
             ->paginate(self::POR_PAGINA)
             ->withQueryString();
 

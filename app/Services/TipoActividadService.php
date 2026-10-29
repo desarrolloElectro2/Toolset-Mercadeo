@@ -26,7 +26,7 @@ class TipoActividadService
                 'total_actividades'
             )
             ->when($busqueda !== '', fn ($q) => $q->where('nombre', 'like', "%{$busqueda}%"))
-            ->orderBy('nombre')
+            ->orderByDesc('id')
             ->paginate(self::POR_PAGINA)
             ->withQueryString();
 
