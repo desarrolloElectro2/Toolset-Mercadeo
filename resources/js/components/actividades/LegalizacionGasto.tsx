@@ -12,6 +12,17 @@ export interface DatosLegalizacion {
     legalizado: number;
     /** Elementos del checklist con presupuesto autorizado */
     conceptos: string[];
+    /** Gastos enviados a toolset control al finalizar, uno por elemento del checklist (estado y datos de causación) */
+    control: {
+        elemento: string;
+        valor: number;
+        autorizacion: number;
+        estado: string;
+        color: string;
+        tipoDocumento: string | null;
+        numeroDocumento: string | null;
+        numeroFactura: string | null;
+    }[];
     registros: {
         id: number;
         detalle: string;
@@ -120,6 +131,45 @@ export default function LegalizacionGasto({ actividadId, agencia, datos, puedeCa
                 <Resumen etiqueta="Legalizado" valor={pesos(datos.legalizado)} />
                 <Resumen etiqueta="Disponible" valor={pesos(disponible)} />
             </div>
+
+            {/* Gastos enviados a toolset control al finalizar (uno por elemento del checklist): estado y causación, solo consulta */}
+            {datos.control.length > 0 && (
+                <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
+                    <p className="mb-2 text-xs font-semibold text-slate-600">Gastos en toolset control</p>
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-sm">
+                            <thead>
+                                <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
+                                    <th className="py-2 pr-3 font-medium">Elemento</th>
+                                    <th className="py-2 pr-3 font-medium">Autorización</th>
+                                    <th className="py-2 pr-3 text-right font-medium">Valor</th>
+                                    <th className="py-2 pr-3 font-medium">Estado</th>
+                                    <th className="py-2 pr-3 font-medium">Tipo doc.</th>
+                                    <th className="py-2 pr-3 font-medium">No. documento</th>
+                                    <th className="py-2 font-medium">No. factura</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {datos.control.map((g) => (
+                                    <tr key={g.autorizacion} className="border-b border-slate-100 last:border-0">
+                                        <td className="py-2 pr-3 font-medium text-slate-800">{g.elemento}</td>
+                                        <td className="py-2 pr-3 text-slate-600">#{g.autorizacion}</td>
+                                        <td className="py-2 pr-3 text-right whitespace-nowrap text-slate-700">{pesos(g.valor)}</td>
+                                        <td className="py-2 pr-3">
+                                            <span className="rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap text-white" style={{ backgroundColor: g.color }}>
+                                                {g.estado}
+                                            </span>
+                                        </td>
+                                        <td className="py-2 pr-3 text-slate-600">{g.tipoDocumento ?? '—'}</td>
+                                        <td className="py-2 pr-3 text-slate-600">{g.numeroDocumento ?? '—'}</td>
+                                        <td className="py-2 text-slate-600">{g.numeroFactura ?? '—'}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
 
             {datos.motivoBloqueo && <p className="mb-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-600">{datos.motivoBloqueo}</p>}
 

@@ -20,12 +20,13 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * Reporte de actividades entre dos fechas (fecha de la actividad), filtrable por regional y agencia. Dos tipos:
  *  - general:      cada actividad con su presupuesto (checklist mercadeo).
  *  - cumplimiento: programadas vs. cumplidas por regional, agencia y mes (ReporteCumplimientoService).
+ *  - presupuesto:  presupuesto autorizado por regional, agencia y punto satélite, con su % (ReportePresupuestoRegionalService).
  * Ambos se descargan en CSV para Excel (no se muestran en pantalla).
  */
 class ReporteActividadService
 {
     private const MAX_DIAS = 366;
-    private const TIPOS = ['general', 'cumplimiento'];
+    private const TIPOS = ['general', 'cumplimiento', 'presupuesto'];
 
     // Columnas del reporte: clave de la fila => título (en este orden en pantalla y en el CSV)
     public const COLUMNAS = [
@@ -48,15 +49,28 @@ class ReporteActividadService
         'elementos'             => 'Checklist (presupuesto asignado)',
         'presupuestoAsignado'   => 'Presupuesto asignado',
         'presupuestoAutorizado' => 'Presupuesto autorizado',
+        'prospectos'            => 'Prospectos',
+        'perfilados'            => 'Prospectos perfilados',
+        'porcentajePerfilados'  => '% perfilados',
+        'perfilaciones'         => 'Perfilaciones',
+        'viableTradicional'     => 'Perfilaciones VIABLE TRADICIONAL',
+        'viableVirtual'         => 'Perfilaciones VIABLE VIRTUAL',
+        'viablePresencial'      => 'Perfilaciones VIABLE PRESENCIAL + FIRMA',
+        'enEspera'              => 'Perfilaciones EN ESPERA',
         'observaciones'         => 'Observaciones',
         'creadaPor'             => 'Creada por',
         'fechaCreacion'         => 'Fecha creación',
     ];
 
+    // Columnas que vienen de toolset_perf (ProspectosActividadService) y se suman en la fila TOTAL
+    private const COLUMNAS_TOOLSET_PERF = ['prospectos', 'perfilados', 'perfilaciones', 'viableTradicional', 'viableVirtual', 'viablePresencial', 'enEspera'];
+
     public function __construct(
         private EstadoActividadService $estadoService,
         private ResponsableAgenciaService $responsableService,
         private ReporteCumplimientoService $cumplimientoService,
+        private ProspectosActividadService $prospectosService,
+        private ReportePresupuestoRegionalService $presupuestoRegionalService,
     ) {
     }
 
@@ -74,6 +88,9 @@ class ReporteActividadService
         if ($filtros['tipo'] === 'cumplimiento') {
             return $this->cumplimientoService->exportar($desde, $hasta, $filtros);
         }
+        if ($filtros['tipo'] === 'presupuesto') {
+            return $this->presupuestoRegionalService->exportar($desde, $hasta, $filtros);
+        }
         $nombre = "reporte_actividades_{$desde->format('Ymd')}_{$hasta->format('Ymd')}.csv";
 
         return response()->streamDownload(function () use ($desde, $hasta, $filtros) {
@@ -81,19 +98,26 @@ class ReporteActividadService
             fwrite($salida, "\xEF\xBB\xBF");
             fputcsv($salida, array_values(self::COLUMNAS), ';');
 
-            $this->consulta($desde, $hasta, $filtros)->chunk(500, function ($actividades) use ($salida) {
+            // Prospectos y perfilaciones vienen de toolset_perf: se suman al recorrer las filas
+            $sumas = array_fill_keys(self::COLUMNAS_TOOLSET_PERF, 0);
+            $this->consulta($desde, $hasta, $filtros)->chunk(500, function ($actividades) use ($salida, &$sumas) {
                 foreach ($this->filas($actividades) as $fila) {
+                    foreach (self::COLUMNAS_TOOLSET_PERF as $clave) {
+                        $sumas[$clave] += $fila[$clave];
+                    }
                     fputcsv($salida, array_map(fn ($clave) => $this->textoCsv($fila[$clave]), array_keys(self::COLUMNAS)), ';');
                 }
             });
 
-            // Fila de totales alineada con las columnas del presupuesto
+            // Fila de totales alineada con las columnas del presupuesto y los prospectos
             $totales = $this->totales($desde, $hasta, $filtros);
             $fila = array_fill_keys(array_keys(self::COLUMNAS), '');
             $fila['id'] = 'TOTAL';
             $fila['fecha'] = "{$totales['actividades']} actividad(es)";
             $fila['presupuestoAsignado'] = $this->textoCsv($totales['presupuestoAsignado']);
             $fila['presupuestoAutorizado'] = $this->textoCsv($totales['presupuestoAutorizado']);
+            $fila = array_merge($fila, $sumas);
+            $fila['porcentajePerfilados'] = $this->textoCsv($this->porcentaje($sumas['perfilados'], $sumas['prospectos']));
             fputcsv($salida, [], ';');
             fputcsv($salida, array_values($fila), ';');
 
@@ -208,9 +232,11 @@ class ReporteActividadService
         $asesores = DB::connection('mysql')->table('actividad_asesores')->whereIn('actividad_id', $ids)->orderBy('nombre')->get()->groupBy('actividad_id');
         $productos = DB::connection('mysql')->table('actividad_productos')->whereIn('actividad_id', $ids)->orderBy('id')->get()->groupBy('actividad_id');
         $checklist = DB::connection('mysql')->table('actividad_checklist')->whereIn('actividad_id', $ids)->orderBy('id')->get()->groupBy('actividad_id');
+        $prospectos = $this->prospectosService->conteosPorActividad($actividades);
 
-        return $actividades->map(function (Actividad $a) use ($agencias, $municipios, $tipos, $usuarios, $responsablesEvento, $asesores, $productos, $checklist) {
+        return $actividades->map(function (Actividad $a) use ($agencias, $municipios, $tipos, $usuarios, $responsablesEvento, $asesores, $productos, $checklist, $prospectos) {
             $elementos = $checklist->get($a->id, collect());
+            $conteo = $prospectos[$a->id];
 
             return [
                 'id'                    => $a->id,
@@ -232,11 +258,25 @@ class ReporteActividadService
                 'elementos'             => $elementos->map(fn ($c) => $c->nombre.($c->presupuesto_asignado !== null ? ' $'.number_format((float) $c->presupuesto_asignado, 0, ',', '.') : ''))->implode(', '),
                 'presupuestoAsignado'   => (float) $elementos->sum(fn ($c) => (float) $c->presupuesto_asignado),
                 'presupuestoAutorizado' => (float) $elementos->sum(fn ($c) => (float) $c->presupuesto_autorizado),
+                'prospectos'            => $conteo['prospectos'],
+                'perfilados'            => $conteo['perfilados'],
+                'porcentajePerfilados'  => $this->porcentaje($conteo['perfilados'], $conteo['prospectos']),
+                'perfilaciones'         => $conteo['perfilaciones'],
+                'viableTradicional'     => $conteo['viableTradicional'],
+                'viableVirtual'         => $conteo['viableVirtual'],
+                'viablePresencial'      => $conteo['viablePresencial'],
+                'enEspera'              => $conteo['enEspera'],
                 'observaciones'         => (string) $a->observaciones,
                 'creadaPor'             => (string) $a->user_new,
                 'fechaCreacion'         => $a->created_at?->format('Y-m-d H:i') ?? '',
             ];
         })->values()->all();
+    }
+
+    // % de prospectos perfilados; sin prospectos queda vacío (no 0 %)
+    private function porcentaje(int $perfilados, int $prospectos): float|string
+    {
+        return $prospectos > 0 ? round($perfilados * 100 / $prospectos, 2) : '';
     }
 
     // Los números van con coma decimal para que Excel en español los tome como número

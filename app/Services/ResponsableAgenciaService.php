@@ -130,20 +130,10 @@ class ResponsableAgenciaService
             return $this->empleados[$clave];
         }
 
-        // Los puntos satélite tienen en Manager un código distinto al codagen (ej. 100501 -> 1050I)
-        $centros = array_values(array_unique(array_filter([trim((string) $agencia->codigo_manager), trim((string) $agencia->codagen)])));
         $cargos = array_values(array_unique([...array_column(self::TIPOS, 'cargo'), ...array_values(self::CARGOS_ASESORES)]));
 
         try {
-            $filas = DB::connection('mng')->select(
-                'select trim(ccargo) as cargo, trim(ccnit) as cedula, trim(nombre) as nombre, trim(vendedor_cod) as vendedor
-                   from electro.vw_tercero
-                  where '.self::EMPLEADO_ACTIVO.'
-                    and trim(ccargo) in ('.$this->marcadores($cargos).')
-                    and split_part(trim(centro_costo_contrato), \'-\', 1) in ('.$this->marcadores($centros).')
-                  order by nombre',
-                [...$cargos, ...$centros],
-            );
+            $filas = $this->consultarEmpleados($this->centros($agencia), $cargos);
         } catch (\Throwable $e) {
             Log::error("No se pudieron consultar los empleados en Manager (agencia {$agencia->codagen}): ".$e->getMessage());
 
@@ -151,6 +141,64 @@ class ResponsableAgenciaService
         }
 
         return $this->empleados[$clave] = collect($filas);
+    }
+
+    /**
+     * Asesores de planta (E057) activos de cada punto satélite, en una sola consulta a Manager.
+     * El asesor de planta del punto es su encargado: es el responsable evento y el único asesor de sus actividades.
+     *
+     * @param  iterable<Agencia>  $puntos
+     * @return array<string, array<int, array{cedula: string, nombre: string, vendedor: ?string}>>|null  codagen => empleados; null = Manager no respondió
+     */
+    public function asesoresDePuntos(iterable $puntos): ?array
+    {
+        $porCentro = []; // centro de costo en Manager => codagen del punto
+        foreach ($puntos as $punto) {
+            foreach ($this->centros($punto) as $centro) {
+                $porCentro[$centro] = (string) $punto->codagen;
+            }
+        }
+        $resultado = array_fill_keys(array_unique(array_values($porCentro)), []);
+        if ($porCentro === []) {
+            return $resultado;
+        }
+
+        try {
+            $filas = collect($this->consultarEmpleados(array_keys($porCentro), [self::CARGOS_ASESORES['planta']]));
+        } catch (\Throwable $e) {
+            Log::error('No se pudieron consultar los asesores de los puntos satélite en Manager: '.$e->getMessage());
+
+            return null;
+        }
+
+        foreach ($filas->groupBy(fn ($f) => $porCentro[$f->centro] ?? null) as $codagen => $delPunto) {
+            if ($codagen !== '') {
+                $resultado[$codagen] = $this->deCargo($delPunto, self::CARGOS_ASESORES['planta']);
+            }
+        }
+
+        return $resultado;
+    }
+
+    // Centros de costo de la agencia en Manager: los puntos satélite tienen un código distinto al codagen (ej. 100501 -> 1050I)
+    private function centros(Agencia $agencia): array
+    {
+        return array_values(array_unique(array_filter([trim((string) $agencia->codigo_manager), trim((string) $agencia->codagen)])));
+    }
+
+    // Empleados activos de vw_tercero con esos cargos en esos centros de costo (lanza excepción si Manager no responde)
+    private function consultarEmpleados(array $centros, array $cargos): array
+    {
+        return DB::connection('mng')->select(
+            'select trim(ccargo) as cargo, trim(ccnit) as cedula, trim(nombre) as nombre, trim(vendedor_cod) as vendedor,
+                    split_part(trim(centro_costo_contrato), \'-\', 1) as centro
+               from electro.vw_tercero
+              where '.self::EMPLEADO_ACTIVO.'
+                and trim(ccargo) in ('.$this->marcadores($cargos).')
+                and split_part(trim(centro_costo_contrato), \'-\', 1) in ('.$this->marcadores($centros).')
+              order by nombre',
+            [...$cargos, ...$centros],
+        );
     }
 
     /** @return array<int, array{cedula: string, nombre: string, vendedor: ?string}> */

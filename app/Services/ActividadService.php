@@ -61,15 +61,20 @@ class ActividadService
             'agencia'  => (string) $request->query('agencia', ''),
             // Sin el parámetro se muestra el mes actual; con mes=todos no se filtra por mes
             'mes'      => $request->has('mes') ? (string) $request->query('mes') : now()->format('Y-m'),
+            // Día puntual (YYYY-MM-DD); si viene, manda sobre el mes
+            'dia'      => preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $request->query('dia', '')) === 1 ? (string) $request->query('dia') : '',
             'estado'   => (string) $request->query('estado', ''),
         ];
     }
 
-    // Consulta de la lista con todos sus filtros (mes y búsqueda incluidos), la más reciente primero
+    // Consulta de la lista con todos sus filtros (día o mes y búsqueda incluidos), la más reciente primero
     public function consultaLista(array $filtros)
     {
+        $dia = $filtros['dia'] ?? '';
+
         return $this->consultaFiltrada($filtros)
-            ->when(preg_match('/^\d{4}-\d{2}$/', $filtros['mes']) === 1, function ($q) use ($filtros) {
+            ->when($dia !== '', fn ($q) => $q->whereDate('a.fecha', $dia))
+            ->when($dia === '' && preg_match('/^\d{4}-\d{2}$/', $filtros['mes']) === 1, function ($q) use ($filtros) {
                 $inicio = Carbon::createFromFormat('Y-m-d', $filtros['mes'].'-01');
                 $q->whereBetween('a.fecha', [$inicio->toDateString(), $inicio->copy()->endOfMonth()->toDateString()]);
             })
@@ -118,6 +123,74 @@ class ActividadService
             ->get();
 
         return $filas->map($this->mapeadorFila($filas))->values()->all();
+    }
+
+    /** Días hacia adelante que se consideran "próximas a vencer" */
+    private const DIAS_ALERTA = 7;
+
+    /** Máximo de actividades que se listan por grupo de alerta (el total se informa aparte) */
+    private const MAX_ALERTAS = 100;
+
+    /**
+     * Alertas de actividades pendientes (sin finalizar ni anular), en tres grupos:
+     *  - vencidas: su fecha ya pasó y siguen pendientes;
+     *  - hoy:      programadas para hoy;
+     *  - próximas: de mañana a DIAS_ALERTA días.
+     * Cada una dice qué le falta según su estado (presupuesto, autorización o finalizar).
+     */
+    public function alertas(): array
+    {
+        $hoy = today();
+        $limite = $hoy->copy()->addDays(self::DIAS_ALERTA);
+        $pendientes = $this->estadoService->catalogo()
+            ->reject(fn ($e) => $e->requiere_fin || $e->codigo === EstadoActividadService::ANULADA)
+            ->keys()->all();
+
+        $base = fn () => $this->consultaFiltrada([])->whereIn('a.estado', $pendientes);
+        $grupos = [
+            'vencidas' => $base()->where('a.fecha', '<', $hoy->toDateString())->orderByDesc('a.fecha'),
+            'hoy'      => $base()->where('a.fecha', $hoy->toDateString()),
+            'proximas' => $base()->where('a.fecha', '>', $hoy->toDateString())->where('a.fecha', '<=', $limite->toDateString())->orderBy('a.fecha'),
+        ];
+
+        $resultado = ['dias' => self::DIAS_ALERTA, 'estados' => $this->estadoService->paraVista()];
+        foreach ($grupos as $grupo => $consulta) {
+            $total = (clone $consulta)->count();
+            $filas = $consulta->orderBy('a.id')->limit(self::MAX_ALERTAS)->get();
+            $mapear = $this->mapeadorFila($filas);
+
+            $resultado[$grupo] = [
+                'total' => $total,
+                'filas' => $filas->map(function (Actividad $a) use ($mapear, $hoy) {
+                    $fila = $mapear($a);
+
+                    return [
+                        'id'        => $fila['id'],
+                        'fecha'     => $fila['fecha'],
+                        'dias'      => (int) $hoy->diffInDays($a->fecha, false), // negativo = días de retraso
+                        'agencia'   => $fila['agencia'],
+                        'municipio' => $fila['municipio'],
+                        'tipo'      => $fila['tipo'],
+                        'estado'    => $fila['estado'],
+                        'pendiente' => $this->pendienteDe($a->estado, $fila['presupuesto']),
+                    ];
+                })->values()->all(),
+            ];
+        }
+
+        return $resultado;
+    }
+
+    // Lo que le falta a una actividad pendiente según su estado
+    private function pendienteDe(string $estado, float $presupuesto): string
+    {
+        return match (true) {
+            $estado === $this->estadoService->codigoInicial() && $presupuesto <= 0 => 'Sin presupuesto',
+            $estado === $this->estadoService->codigoInicial()                       => 'Presupuesto sin asignar',
+            $estado === EstadoActividadService::PRESUPUESTO_ASIGNADO               => 'Presupuesto sin autorizar',
+            $estado === EstadoActividadService::PRESUPUESTO_AUTORIZADO             => 'Sin iniciar',
+            default                                                                => 'Sin finalizar',
+        };
     }
 
     // Actividades + datos de su programación, con los filtros comunes de lista y calendario
@@ -207,6 +280,32 @@ class ActividadService
         // Responsables evento: si se va a editar, los de Manager + el guardado; si no, solo el guardado (con su nombre)
         $responsables = $this->responsablesParaEditar($actividad, $agencia, $editable);
 
+        // Puntos satélite (actividad en punto satélite): si se va a editar, con sus asesores de Manager;
+        // al punto guardado se le suman sus asesores y su responsable guardados (para mostrar sus nombres)
+        $puntosSatelite = $this->detalleService->puntosSatelite($agencia, $actividad->punto_satelite, $editable);
+        foreach ($puntosSatelite as $i => $punto) {
+            if ($punto['codigo'] !== (string) $actividad->punto_satelite || $punto['asesores'] === null) {
+                continue;
+            }
+            $lista = collect($punto['asesores']);
+            foreach ($asesoresGuardados as $coduser => $guardado) {
+                if (! $lista->contains('coduser', (string) $coduser)) {
+                    $lista->push(['coduser' => (string) $coduser, 'nombre' => $guardado['nombre'], 'vendedor' => $guardado['vendedor']]);
+                }
+            }
+            $cedula = (string) $actividad->responsable_evento_id;
+            if ($actividad->tipo_responsable === DetalleActividadService::TIPO_RESPONSABLE_SATELITE && $cedula !== '' && ! $lista->contains('coduser', $cedula)) {
+                $lista->push(['coduser' => $cedula, 'nombre' => $this->responsableService->nombre($cedula), 'vendedor' => null]);
+            }
+            $puntosSatelite[$i]['asesores'] = $lista->sortBy('nombre')->values()->all();
+        }
+        // El municipio de cada punto también se puede escoger
+        foreach ($puntosSatelite as $punto) {
+            if ($punto['ciudad'] && ! $municipios->contains('id', $punto['ciudad']['id'])) {
+                $municipios->push($punto['ciudad']);
+            }
+        }
+
         // El inventario solo se consulta en Manager si se va a editar
         $inventario = $editable ? $this->inventarioService->productosDeAgencia($agencia) : [];
 
@@ -221,7 +320,8 @@ class ActividadService
                 'estado'            => $actividad->estado,
                 'actividad_tipo_id' => (string) $actividad->actividad_tipo_id,
                 'ciudad_id'         => (string) $actividad->ciudad_id,
-                'productos'         => $actividad->productos()->orderBy('id')->get()->map(fn ($p) => [
+                'punto_satelite'    => (string) $actividad->punto_satelite,
+                'productos'       => $actividad->productos()->orderBy('id')->get()->map(fn ($p) => [
                     'producto'   => $p->producto,
                     'nombre'     => $p->nombre,
                     'referencia' => $p->referencia,
@@ -284,6 +384,7 @@ class ActividadService
             'asesoresManager'      => $asesoresManager, // grupo => asesores | null
             'asesoresManagerError' => in_array(null, $asesoresManager, true) ? 'No se pudieron consultar los asesores en Manager. Intente de nuevo en unos minutos.' : null,
             'gruposAsesores'       => $this->detalleService->gruposAsesores(),
+            'puntosSatelite'       => $puntosSatelite, // [{codigo, nombre, ciudad, asesores (null = Manager no respondió)}]
             'municipios'      => $municipios->sortBy('nombre')->values(),
             'inventario'      => $inventario ?? [],
             'inventarioError' => $inventario === null ? 'No se pudo consultar el inventario en Manager. Intente de nuevo en unos minutos.' : null,
@@ -319,6 +420,7 @@ class ActividadService
             'productos' => $actividad->productos()->get(['producto', 'nombre', 'referencia'])->toArray(),
             'asesores'  => $this->asesoresGuardados($actividad),
             'ciudad_id' => $actividad->ciudad_id,
+            'punto_satelite' => $actividad->punto_satelite,
             'checklist' => DB::connection('mysql')->table('actividad_checklist')
                 ->where('actividad_id', $actividad->id)->whereNotNull('checklist_item_id')->pluck('checklist_item_id')->all(),
             'responsable_evento' => $actividad->responsable_evento_id
@@ -336,7 +438,7 @@ class ActividadService
         DB::connection('mysql')->transaction(function () use ($actividad, $datos, $catalogos, $coduser, $conservarChecklist) {
             $actividad->actividad_tipo_id = (int) $datos['actividad_tipo_id'];
             $actividad->ciudad_id         = (int) $datos['ciudad_id'];
-            $this->detalleService->asignarResponsable($actividad, $datos);
+            $this->detalleService->asignarResponsable($actividad, $datos, $catalogos);
             $actividad->user_update       = $coduser;
             $actividad->save();
 

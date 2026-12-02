@@ -14,22 +14,27 @@ interface TipoFila {
     nombre: string;
     activo: boolean;
     totalActividades: number;
+    /** Concepto de GASTO MERCADEO en toolset control (autorización del presupuesto) */
+    conceptoId: number | null;
+    concepto: string | null;
 }
 
 interface Props {
     tipos: Paginado<TipoFila>;
     filtros: { buscar: string };
+    /** Conceptos de la categoría GASTO MERCADEO en toolset control */
+    conceptos: { id: number; nombre: string }[];
 }
 
 const botonAccion =
     'inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold shadow-sm transition-all duration-150 focus:outline-none focus-visible:ring-2';
 
-export default function Index({ tipos, filtros }: Props) {
+export default function Index({ tipos, filtros, conceptos }: Props) {
     const [buscar, setBuscar] = useState(filtros.buscar);
 
     // Modal de crear/editar: null = cerrado, 'nuevo' = crear, TipoFila = editar
     const [enFormulario, setEnFormulario] = useState<TipoFila | 'nuevo' | null>(null);
-    const { data, setData, post, put, processing, errors, clearErrors } = useForm({ nombre: '', activo: true });
+    const { data, setData, post, put, processing, errors, clearErrors } = useForm({ nombre: '', activo: true, control_concepto_id: '' });
 
     const [porEliminar, setPorEliminar] = useState<TipoFila | null>(null);
     const [eliminando, setEliminando] = useState(false);
@@ -41,7 +46,11 @@ export default function Index({ tipos, filtros }: Props) {
 
     const abrirFormulario = (tipo: TipoFila | 'nuevo') => {
         clearErrors();
-        setData(tipo === 'nuevo' ? { nombre: '', activo: true } : { nombre: tipo.nombre, activo: tipo.activo });
+        setData(
+            tipo === 'nuevo'
+                ? { nombre: '', activo: true, control_concepto_id: '' }
+                : { nombre: tipo.nombre, activo: tipo.activo, control_concepto_id: tipo.conceptoId ? String(tipo.conceptoId) : '' },
+        );
         setEnFormulario(tipo);
     };
 
@@ -102,6 +111,7 @@ export default function Index({ tipos, filtros }: Props) {
                         <thead>
                             <tr className="border-b border-slate-200 text-left text-slate-500">
                                 <th className="py-2 font-medium">Tipo de actividad</th>
+                                <th className="py-2 font-medium">Concepto en toolset control</th>
                                 <th className="py-2 font-medium">Estado</th>
                                 <th className="py-2 font-medium">Actividades</th>
                                 <th className="py-2"></th>
@@ -114,6 +124,18 @@ export default function Index({ tipos, filtros }: Props) {
                                 return (
                                     <tr key={tipo.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/60">
                                         <td className="py-3 font-medium text-slate-800">{tipo.nombre}</td>
+                                        <td className="py-3">
+                                            {tipo.concepto ? (
+                                                <span className="text-slate-700">{tipo.concepto}</span>
+                                            ) : (
+                                                <span
+                                                    className="text-xs text-amber-700"
+                                                    title="Sin concepto, sus actividades con presupuesto no pueden pasar a FIN ACTIVIDAD"
+                                                >
+                                                    Sin configurar
+                                                </span>
+                                            )}
+                                        </td>
                                         <td className="py-3">
                                             <span
                                                 className={`rounded-full px-2 py-0.5 text-xs font-medium ${
@@ -188,6 +210,25 @@ export default function Index({ tipos, filtros }: Props) {
                             autoFocus
                             className={inputClass}
                         />
+                    </Campo>
+
+                    <Campo etiqueta="Concepto en toolset control (GASTO MERCADEO)" error={errors.control_concepto_id}>
+                        <select
+                            value={data.control_concepto_id}
+                            onChange={(e) => setData('control_concepto_id', e.target.value)}
+                            className={inputClass}
+                        >
+                            <option value="">SIN CONFIGURAR</option>
+                            {conceptos.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                    {c.nombre}
+                                </option>
+                            ))}
+                        </select>
+                        <p className="mt-1 text-xs text-slate-400">
+                            Concepto del gasto que se crea en toolset control al finalizar la actividad. Sin él, las actividades de este tipo con presupuesto no
+                            pueden pasar a FIN ACTIVIDAD.
+                        </p>
                     </Campo>
 
                     <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">

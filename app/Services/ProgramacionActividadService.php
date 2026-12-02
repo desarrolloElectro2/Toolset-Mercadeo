@@ -40,6 +40,7 @@ class ProgramacionActividadService
             'responsables' => $this->responsables(), // responsable mercadeo
             'tiposResponsable' => $this->responsableService->tipos(),
             'gruposAsesores'   => $this->detalleService->gruposAsesores(), // tipo de actividad => asesores de Manager ('planta' | 'externos')
+            'estadosCreacion'  => $this->estadoService->estadosAlCrear(), // estado mercadeo con el que se crea cada actividad
             'inicial'      => $programacion ? [
                 'regional'   => $programacion->regional,
                 'agencia_id' => $programacion->agencia_id,
@@ -115,6 +116,8 @@ class ProgramacionActividadService
             'responsablesError'       => $responsables === null
                 ? 'No se pudieron consultar los responsables en Manager. Intente de nuevo en unos minutos.'
                 : null,
+            // Puntos satélite de la agencia con su municipio y sus asesores de planta (actividad en punto satélite)
+            'puntosSatelite'          => $this->detalleService->puntosSatelite($agencia),
             'inventario'              => $inventario ?? [],
             'inventarioError'         => $inventario === null
                 ? 'No se pudo consultar el inventario en Manager. Intente de nuevo en unos minutos.'
@@ -143,12 +146,13 @@ class ProgramacionActividadService
             ->where('agencia_id', $agencia->codagen)->where('anio', $anio)->where('mes', $mes)->first();
 
         $catalogos = $this->detalleService->catalogos($agencia);
-        $this->validarNegocio($datos, $agencia, $anio, $mes, $catalogos, $existente);
+        // Asignar presupuesto pide el mismo permiso que en la lista (act_edit)
+        $puedeAsignar = $request->user()->can($this->estadoService->permiso(EstadoActividadService::PRESUPUESTO_ASIGNADO));
+        $this->validarNegocio($datos, $agencia, $anio, $mes, $catalogos, $existente, $puedeAsignar);
 
         $coduser = (string) $request->user()->coduser;
-        $estadoInicial = $this->estadoService->codigoInicial(); // estado con el que se crean (matriz de estados)
 
-        $programacion = DB::connection('mysql')->transaction(function () use ($datos, $agencia, $anio, $mes, $catalogos, $coduser, $existente, $estadoInicial) {
+        $programacion = DB::connection('mysql')->transaction(function () use ($datos, $agencia, $anio, $mes, $catalogos, $coduser, $existente) {
             if ($existente !== null) {
                 $programacion = $existente;
                 $programacion->user_update = $coduser;
@@ -174,8 +178,8 @@ class ProgramacionActividadService
                 $actividad->fecha             = $dia['fecha'];
                 $actividad->actividad_tipo_id = (int) $dia['actividad_tipo_id'];
                 $actividad->ciudad_id         = (int) $dia['ciudad_id'];
-                $actividad->estado            = $estadoInicial;
-                $this->detalleService->asignarResponsable($actividad, $dia);
+                $actividad->estado            = $dia['estado']; // PROGRAMADA o PRESUPUESTO ASIGNADO (escogido al crear)
+                $this->detalleService->asignarResponsable($actividad, $dia, $catalogos);
                 $actividad->user_new          = $coduser;
                 $actividad->user_update       = $coduser;
                 $actividad->save();
@@ -184,8 +188,9 @@ class ProgramacionActividadService
 
                 $historial = new ActividadHistorial();
                 $historial->actividad_id = $actividad->id;
-                $historial->estado       = $estadoInicial;
-                $historial->observacion  = $existente !== null ? 'Actividad agregada a la programación del mes' : 'Actividad programada';
+                $historial->estado       = $actividad->estado;
+                $historial->observacion  = ($existente !== null ? 'Actividad agregada a la programación del mes' : 'Actividad programada')
+                    .($actividad->estado === EstadoActividadService::PRESUPUESTO_ASIGNADO ? ' con presupuesto asignado' : '');
                 $historial->user_new     = $coduser;
                 $historial->save();
             }
@@ -211,6 +216,7 @@ class ProgramacionActividadService
             'responsable_id'      => ['required', 'string', 'max:7'],
             'actividades'         => ['required', 'array', 'min:1'],
             'actividades.*.fecha' => ['required', 'date_format:Y-m-d', 'distinct'],
+            'actividades.*.estado' => ['required', 'string', 'max:30'], // estado mercadeo al crear
             ...$this->detalleService->reglasDia('actividades.*'),
         ], [
             'regional.required'            => 'Seleccione la regional.',
@@ -222,6 +228,7 @@ class ProgramacionActividadService
             'actividades.required'         => 'Diligencie al menos un día con actividad.',
             'actividades.min'              => 'Diligencie al menos un día con actividad.',
             'actividades.*.fecha.distinct' => 'La fecha está repetida.',
+            'actividades.*.estado.required' => 'Seleccione el estado mercadeo.',
             ...$this->detalleService->mensajesDia('actividades.*'),
         ]);
 
@@ -233,9 +240,10 @@ class ProgramacionActividadService
     }
 
     // Reglas que dependen de la BD: todo lo seleccionado debe existir y corresponder a la agencia
-    private function validarNegocio(array $datos, Agencia $agencia, int $anio, int $mes, array $catalogos, ?ActividadProgramacion $existente): void
+    private function validarNegocio(array $datos, Agencia $agencia, int $anio, int $mes, array $catalogos, ?ActividadProgramacion $existente, bool $puedeAsignar): void
     {
         $errores = [];
+        $estadosAlCrear = array_column($this->estadoService->estadosAlCrear(), 'codigo');
 
         $inicioMes = Carbon::create($anio, $mes, 1)->startOfDay();
         if ($inicioMes->lt(now()->startOfMonth())) {
@@ -262,6 +270,18 @@ class ProgramacionActividadService
                 $errores["actividades.$i.fecha"] = 'La fecha no pertenece al mes seleccionado.';
             } elseif (isset($ocupadas[$dia['fecha']])) {
                 $errores["actividades.$i.fecha"] = "Ya existe la actividad #{$ocupadas[$dia['fecha']]} en esa fecha.";
+            }
+
+            // Estado mercadeo: PROGRAMADA o PRESUPUESTO ASIGNADO; este último con las reglas de asignar desde la lista
+            if (! in_array($dia['estado'], $estadosAlCrear, true)) {
+                $errores["actividades.$i.estado"] = 'El estado mercadeo no es válido al crear la actividad.';
+            } elseif ($dia['estado'] === EstadoActividadService::PRESUPUESTO_ASIGNADO) {
+                $total = collect($dia['checklist'] ?? [])->sum(fn ($c) => (float) ($c['presupuesto_asignado'] ?? 0));
+                if (! $puedeAsignar) {
+                    $errores["actividades.$i.estado"] = 'No tiene permiso para asignar presupuesto; cree la actividad como PROGRAMADA.';
+                } elseif ($total <= 0) {
+                    $errores["actividades.$i.estado"] = 'Para crearla con presupuesto asignado, digite el presupuesto en el checklist.';
+                }
             }
 
             $errores += $this->detalleService->erroresDia($dia, "actividades.$i", $catalogos);

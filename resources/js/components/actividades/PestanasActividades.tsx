@@ -1,4 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
+import AlertasActividades from '@/components/actividades/AlertasActividades';
 import { useCan } from '@/hooks/useCan';
 import { rutaSinBase, url } from '@/lib/url';
 
@@ -8,7 +9,7 @@ const pestanas = [
     { label: 'Calendario', href: '/actividades/calendario', permiso: 'act_list' },
 ];
 
-/** Pestañas del módulo Actividades (Programación / Lista / Calendario). */
+/** Pestañas del módulo Actividades (Programación / Lista / Calendario) y, a la derecha, el botón de alertas. */
 export default function PestanasActividades() {
     const can = useCan();
     const ruta = rutaSinBase(usePage().url);
@@ -30,6 +31,12 @@ export default function PestanasActividades() {
                         {p.label}
                     </Link>
                 ))}
+            {/* Actividades vencidas y próximas a vencer */}
+            {can('act_list') && (
+                <div className="ml-auto">
+                    <AlertasActividades />
+                </div>
+            )}
         </nav>
     );
 }

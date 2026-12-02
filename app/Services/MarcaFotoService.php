@@ -79,6 +79,28 @@ class MarcaFotoService
         }
     }
 
+    /**
+     * Ubicación de la foto para guardarla (mapa de ejecución): la del navegador o, si no llegó, el GPS de la foto (EXIF).
+     * Debe llamarse antes de marcar(), que reescribe el archivo sin EXIF.
+     *
+     * @return array{latitud: float, longitud: float, precision: ?int}|null
+     */
+    public function coordenadas(UploadedFile $archivo, Request $request): ?array
+    {
+        $lat = $request->input('latitud');
+        $lon = $request->input('longitud');
+        if (is_numeric($lat) && is_numeric($lon)) {
+            $precision = $request->input('precision');
+
+            return ['latitud' => (float) $lat, 'longitud' => (float) $lon, 'precision' => is_numeric($precision) ? (int) round((float) $precision) : null];
+        }
+
+        $ruta = $archivo->getRealPath();
+        $gps = @exif_imagetype($ruta) === IMAGETYPE_JPEG ? $this->gpsExif(@exif_read_data($ruta) ?: []) : null;
+
+        return $gps ? ['latitud' => $gps[0], 'longitud' => $gps[1], 'precision' => null] : null;
+    }
+
     // "Ubicación: 1.21361, -77.28111 (±15 m)"; del navegador o, si no llegó, del GPS de la foto
     private function ubicacion(Request $request, array $exif): string
     {

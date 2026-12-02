@@ -20,11 +20,20 @@ class DetalleActividadService
      * nombre del tipo (sin tildes) => grupo de ResponsableAgenciaService::CARGOS_ASESORES.
      */
     public const TIPOS_ASESORES_MANAGER = [
-        'ACTIVIDAD EN AGENCIA'  => 'planta',   // asesores de planta (E057)
-        'ACTIVIDAD EN CORRERIA' => 'externos', // asesores externos (E058)
+        'ACTIVIDAD EN AGENCIA'      => 'planta',   // asesores de planta (E057)
+        'ACTIVIDAD EN CORRERIA'     => 'externos', // asesores externos (E058)
+        'ACTIVIDAD EN PTO SATELITE' => self::GRUPO_SATELITE, // solo el asesor de planta (E057) del punto satélite escogido
     ];
 
-    public const TITULOS_ASESORES = ['planta' => 'Asesores de planta', 'externos' => 'Asesores externos'];
+    /**
+     * Actividad en punto satélite: se escoge el punto de la agencia; el tipo de responsable queda fijo en
+     * EVENTO PTO SATÉLITE y tanto el responsable evento como los asesores son los asesores de planta del punto.
+     */
+    public const GRUPO_SATELITE = 'satelite';
+
+    public const TIPO_RESPONSABLE_SATELITE = 'EVENTO_PTO_SATELITE';
+
+    public const TITULOS_ASESORES = ['planta' => 'Asesores de planta', 'externos' => 'Asesores externos', self::GRUPO_SATELITE => 'Asesor del punto satélite'];
 
     public function __construct(
         private InventarioService $inventarioService,
@@ -113,6 +122,53 @@ class DetalleActividadService
     }
 
     /**
+     * Puntos satélite de la agencia: agencias activas que le pertenecen (agenpertenece) y se llaman "PTO SAT…" / "PTA SAT…"
+     * (las demás que le pertenecen son bodegas, servicio técnico, etc.). Si la agencia misma es un punto satélite, es su único punto.
+     * Cada punto con su municipio y sus asesores de planta activos en Manager (asesores null = Manager no respondió).
+     * $guardado: el punto que ya tenía la actividad, aunque ya no esté activo. $conAsesores = false no consulta Manager.
+     *
+     * @return array<int, array{codigo: string, nombre: string, ciudad: ?array{id: int, nombre: string}, asesores: ?array<int, array{coduser: string, nombre: string, vendedor: ?string}>}>
+     */
+    public function puntosSatelite(Agencia $agencia, ?string $guardado = null, bool $conAsesores = true): array
+    {
+        $esPunto = fn (Agencia $a) => preg_match('/^PT[OA]\.?\s+SAT/i', trim((string) $a->agennom)) === 1;
+
+        $puntos = $esPunto($agencia)
+            ? collect([$agencia])
+            : Agencia::query()
+                ->where('activo', 1)
+                ->where('agenpertenece', $agencia->codagen)
+                ->where('codagen', '<>', $agencia->codagen)
+                ->orderBy('agennom')
+                ->get()->filter($esPunto)->values();
+
+        if ($guardado !== null && $guardado !== '' && ! $puntos->contains(fn (Agencia $p) => (string) $p->codagen === $guardado)) {
+            $actual = Agencia::query()->find($guardado);
+            if ($actual) {
+                $puntos->push($actual);
+            }
+        }
+        if ($puntos->isEmpty()) {
+            return [];
+        }
+
+        $asesores = $conAsesores
+            ? $this->responsableService->asesoresDePuntos($puntos)
+            : array_fill_keys($puntos->map(fn (Agencia $p) => (string) $p->codagen)->all(), []);
+        $ciudades = Ciudad::query()->whereIn('id', $puntos->pluck('ciudad_id')->filter())->pluck('ciudad', 'id');
+
+        return $puntos->map(fn (Agencia $p) => [
+            'codigo'   => (string) $p->codagen,
+            'nombre'   => $p->agennom,
+            'ciudad'   => $p->ciudad_id && isset($ciudades[$p->ciudad_id]) ? ['id' => (int) $p->ciudad_id, 'nombre' => $ciudades[$p->ciudad_id]] : null,
+            'asesores' => $asesores === null ? null : array_map(
+                fn ($e) => ['coduser' => $e['cedula'], 'nombre' => $e['nombre'], 'vendedor' => $e['vendedor']],
+                $asesores[(string) $p->codagen] ?? [],
+            ),
+        ])->all();
+    }
+
+    /**
      * Catálogos válidos para las actividades de una agencia.
      * $guardados: lo que la actividad ya tenía (productos, asesores, municipio, responsable evento); sigue siendo
      * válido aunque ya no tenga saldo, el asesor o el responsable cambien de agencia o el municipio ya no esté en la lista.
@@ -142,6 +198,30 @@ class DetalleActividadService
             $municipios[] = (int) $guardados['ciudad_id'];
         }
 
+        // Puntos satélite: codagen => asesores de planta del punto [cédula => ['nombre', 'vendedor']].
+        // Al punto que ya tenía la actividad se le suman sus asesores y su responsable guardados.
+        $puntoGuardado = isset($guardados['punto_satelite']) ? (string) $guardados['punto_satelite'] : null;
+        $responsableGuardado = $guardados['responsable_evento'] ?? null;
+        $puntos = [];
+        $puntosError = false;
+        foreach ($this->puntosSatelite($agencia, $puntoGuardado) as $punto) {
+            $puntosError = $puntosError || $punto['asesores'] === null;
+            $lista = collect($punto['asesores'] ?? [])
+                ->mapWithKeys(fn ($a) => [$a['coduser'] => ['nombre' => $a['nombre'], 'vendedor' => $a['vendedor']]])->all();
+            if ($punto['codigo'] === $puntoGuardado) {
+                $lista += $guardadosAsesores;
+                if ($responsableGuardado && $responsableGuardado['tipo'] === self::TIPO_RESPONSABLE_SATELITE && ! isset($lista[$responsableGuardado['cedula']])) {
+                    $lista[$responsableGuardado['cedula']] = ['nombre' => $this->responsableService->nombre($responsableGuardado['cedula']), 'vendedor' => null];
+                }
+            }
+            $puntos[$punto['codigo']] = $lista;
+            // El municipio del punto también es válido aunque no esté en las correrías de la agencia
+            if ($punto['ciudad']) {
+                $municipios[] = $punto['ciudad']['id'];
+            }
+        }
+        $asesoresError[self::GRUPO_SATELITE] = $puntosError;
+
         // Responsables evento de Manager por tipo (null = Manager no respondió) + el que ya tenía la actividad
         $responsables = $this->responsableService->porAgencia($agencia);
         $guardado = $guardados['responsable_evento'] ?? null; // ['tipo' => ..., 'cedula' => ...]
@@ -156,6 +236,7 @@ class DetalleActividadService
             'municipios' => $municipios,
             'asesores'      => $asesores,      // fuente ('toolset' | 'planta' | 'externos') => [coduser => ['nombre', 'vendedor']]
             'asesoresError' => $asesoresError, // grupo => Manager no respondió
+            'puntos'        => $puntos,        // punto satélite (codagen) => [cédula => ['nombre', 'vendedor']] de sus asesores de planta
             'gruposAsesores' => $this->gruposAsesores(), // tipo de actividad => grupo de Manager
             // Ítems fijos del checklist: id => nombre (activos + los que la actividad ya tenía)
             'checklist'  => ChecklistItem::query()
@@ -179,8 +260,26 @@ class DetalleActividadService
             $errores[$campo('ciudad_id')] = 'El municipio no corresponde a la agencia.';
         }
 
-        // Responsable evento: empleado activo de Manager de la agencia con el cargo del tipo escogido
-        if (! isset(ResponsableAgenciaService::TIPOS[$dia['tipo_responsable']])) {
+        // Actividad en punto satélite: el punto debe ser de la agencia
+        $satelite = $this->esSatelite($dia, $catalogos);
+        $punto = (string) ($dia['punto_satelite'] ?? '');
+        if ($satelite && $punto === '') {
+            $errores[$campo('punto_satelite')] = 'Seleccione el punto satélite.';
+        } elseif ($satelite && ! isset($catalogos['puntos'][$punto])) {
+            $errores[$campo('punto_satelite')] = 'El punto satélite no pertenece a la agencia.';
+        }
+
+        // Responsable evento: empleado activo de Manager de la agencia con el cargo del tipo escogido;
+        // en punto satélite el tipo es fijo y el responsable es un asesor de planta del punto
+        if ($satelite) {
+            if ($dia['tipo_responsable'] !== self::TIPO_RESPONSABLE_SATELITE) {
+                $errores[$campo('tipo_responsable')] = 'En una actividad en punto satélite el tipo de responsable es EVENTO PTO SATÉLITE.';
+            } elseif ($catalogos['asesoresError'][self::GRUPO_SATELITE]) {
+                $errores[$campo('responsable_evento_id')] = 'No se pudo validar el responsable evento en Manager. Intente de nuevo.';
+            } elseif (isset($catalogos['puntos'][$punto]) && ! isset($catalogos['puntos'][$punto][(string) $dia['responsable_evento_id']])) {
+                $errores[$campo('responsable_evento_id')] = 'El responsable evento no es asesor de planta activo del punto satélite.';
+            }
+        } elseif (! isset(ResponsableAgenciaService::TIPOS[$dia['tipo_responsable']])) {
             $errores[$campo('tipo_responsable')] = 'El tipo de responsable no es válido.';
         } elseif ($catalogos['responsables'] === null) {
             $errores[$campo('responsable_evento_id')] = 'No se pudo validar el responsable evento en Manager. Intente de nuevo.';
@@ -207,6 +306,8 @@ class DetalleActividadService
             $titulo = mb_strtolower(self::TITULOS_ASESORES[$fuente] ?? 'asesores');
             $errores[$campo('asesores')] = match (true) {
                 $fuente === 'toolset'                => 'Hay asesores que no pertenecen a la agencia.',
+                $fuente === self::GRUPO_SATELITE && ! $catalogos['asesoresError'][$fuente]
+                                                     => 'Solo puede asignar el asesor de planta del punto satélite.',
                 $catalogos['asesoresError'][$fuente] => "No se pudieron validar los {$titulo} en Manager. Intente de nuevo.",
                 default                              => "Hay asesores que no son {$titulo} activos de la agencia.",
             };
@@ -239,7 +340,8 @@ class DetalleActividadService
         return [
             "{$p}actividad_tipo_id"      => ['required', 'integer'],
             "{$p}ciudad_id"              => ['required', 'integer'],
-            "{$p}tipo_responsable"       => ['required', 'string', 'max:30'],
+            "{$p}punto_satelite"         => ['nullable', 'string', 'max:10'], // codagen del punto (actividad en punto satélite)
+            "{$p}tipo_responsable"     => ['required', 'string', 'max:30'],
             "{$p}responsable_evento_id"  => ['required', 'string', 'max:20'], // cédula del empleado en Manager
             "{$p}productos"              => ['array'],
             "{$p}productos.*.producto"   => ['required', 'string'], // repetidos se validan en erroresDia
@@ -278,15 +380,25 @@ class DetalleActividadService
         return $catalogos['gruposAsesores'][(int) $dia['actividad_tipo_id']] ?? 'toolset';
     }
 
-    // Asesores válidos del día: coduser/cédula => ['nombre', 'vendedor']
+    private function esSatelite(array $dia, array $catalogos): bool
+    {
+        return $this->fuenteAsesores($dia, $catalogos) === self::GRUPO_SATELITE;
+    }
+
+    // Asesores válidos del día: coduser/cédula => ['nombre', 'vendedor'] (en punto satélite, solo los del punto)
     private function asesoresDelDia(array $dia, array $catalogos): array
     {
+        if ($this->esSatelite($dia, $catalogos)) {
+            return $catalogos['puntos'][(string) ($dia['punto_satelite'] ?? '')] ?? [];
+        }
+
         return $catalogos['asesores'][$this->fuenteAsesores($dia, $catalogos)];
     }
 
-    // Tipo de responsable y responsable evento del día (se guardan con el save() de la actividad)
-    public function asignarResponsable(Actividad $actividad, array $dia): void
+    // Punto satélite, tipo de responsable y responsable evento del día (se guardan con el save() de la actividad)
+    public function asignarResponsable(Actividad $actividad, array $dia, array $catalogos): void
     {
+        $actividad->punto_satelite        = $this->esSatelite($dia, $catalogos) ? (string) $dia['punto_satelite'] : null;
         $actividad->tipo_responsable      = $dia['tipo_responsable'];
         $actividad->responsable_evento_id = (string) $dia['responsable_evento_id'];
     }
@@ -295,10 +407,13 @@ class DetalleActividadService
     // $conservarChecklist: con presupuesto ya autorizado el checklist no se toca
     public function guardarDetalles(Actividad $actividad, array $dia, array $catalogos, bool $conservarChecklist = false): void
     {
-        // El presupuesto autorizado no se digita aquí (lo pone la autorización): se conserva al reemplazar el checklist
-        $autorizados = DB::connection('mysql')->table('actividad_checklist')
-            ->where('actividad_id', $actividad->id)->whereNotNull('presupuesto_autorizado')
-            ->pluck('presupuesto_autorizado', 'nombre')->all();
+        // El presupuesto autorizado no se digita aquí (lo pone la autorización), ni el gasto en toolset control (lo
+        // crea FIN ACTIVIDAD): se conservan por nombre al reemplazar el checklist
+        $anteriores = DB::connection('mysql')->table('actividad_checklist')
+            ->where('actividad_id', $actividad->id)
+            ->get(['nombre', 'presupuesto_autorizado', 'control_cotizacion_id']);
+        $autorizados = $anteriores->whereNotNull('presupuesto_autorizado')->pluck('presupuesto_autorizado', 'nombre')->all();
+        $gastosControl = $anteriores->whereNotNull('control_cotizacion_id')->pluck('control_cotizacion_id', 'nombre')->all();
 
         $this->eliminarDetalles($actividad, $conservarChecklist);
 
@@ -328,7 +443,7 @@ class DetalleActividadService
         }
 
         DB::connection('mysql')->table('actividad_checklist')->insert(
-            collect($dia['checklist'] ?? [])->map(function ($item) use ($actividad, $catalogos, $autorizados) {
+            collect($dia['checklist'] ?? [])->map(function ($item) use ($actividad, $catalogos, $autorizados, $gastosControl) {
                 $id = isset($item['checklist_item_id']) ? (int) $item['checklist_item_id'] : null;
                 $nombre = mb_substr(mb_strtoupper(trim($id !== null ? $catalogos['checklist'][$id] : (string) $item['nombre'])), 0, 100);
 
@@ -338,6 +453,7 @@ class DetalleActividadService
                     'nombre'                 => $nombre,
                     'presupuesto_asignado'   => isset($item['presupuesto_asignado']) && $item['presupuesto_asignado'] !== '' ? $item['presupuesto_asignado'] : null,
                     'presupuesto_autorizado' => $autorizados[$nombre] ?? null,
+                    'control_cotizacion_id'  => $gastosControl[$nombre] ?? null,
                 ];
             })->values()->all()
         );

@@ -43,13 +43,17 @@ class PromotoriaService
     /** Jornadas de las visitas guardadas antes de las franjas: se siguen mostrando y aceptando al editar */
     private const JORNADAS_ANTERIORES = [PromotoriaVisita::MANANA => 'Mañana', PromotoriaVisita::TARDE => 'Tarde'];
 
+    public function __construct(private CumplimientoVisitaService $cumplimientoService)
+    {
+    }
+
     public static function etiquetaJornada(string $jornada): string
     {
         return self::JORNADAS[$jornada] ?? self::JORNADAS_ANTERIORES[$jornada] ?? $jornada;
     }
 
     /** Nombre del perfil de mercadeo (roles.nombre) cuyos usuarios se listan como promotores */
-    private const PERFIL_PROMOTOR = 'PROMOTOR';
+    public const PERFIL_PROMOTOR = 'PROMOTOR';
 
     // ---------------------------------------------------------------- Lista
 
@@ -78,6 +82,9 @@ class PromotoriaService
             'lugar'          => $this->lugarVisita($v, $agencias),
             'observacion'    => (string) $v->observacion,
             'estado'         => $v->estado,
+            // Cumplimiento de la visita (cuándo y dónde) y si el usuario la puede marcar
+            'cumplimiento'   => $this->cumplimientoService->paraLista($v),
+            'puedeCumplir'   => $this->cumplimientoService->puedeCumplir($request->user(), $v, (string) $v->promotor_cedula),
         ]);
 
         return [
@@ -323,7 +330,7 @@ class PromotoriaService
             ])->all();
     }
 
-    private function regionales(): array
+    public function regionales(): array
     {
         return Agencia::query()->where('activo', 1)->whereNotNull('agenreg')->where('agenreg', '<>', '')
             ->distinct()->orderBy('agenreg')->pluck('agenreg')->all();

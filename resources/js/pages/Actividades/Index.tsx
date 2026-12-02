@@ -46,6 +46,8 @@ interface Filtros {
     regional: string;
     agencia: string;
     mes: string;
+    /** Día puntual (YYYY-MM-DD); si tiene valor, manda sobre el mes */
+    dia: string;
     estado: string;
 }
 
@@ -131,7 +133,7 @@ export default function Index({ actividades, filtros, opciones }: Props) {
 
             <div className="rounded-lg border border-slate-200 bg-white p-6">
                 {/* Filtros */}
-                <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
                     <form onSubmit={buscarTexto}>
                         <label className="mb-1 block text-xs font-medium text-slate-500">Buscar</label>
                         <input
@@ -166,7 +168,13 @@ export default function Index({ actividades, filtros, opciones }: Props) {
 
                     <div>
                         <label className="mb-1 block text-xs font-medium text-slate-500">Mes</label>
-                        <select value={filtros.mes} onChange={(e) => filtrar({ mes: e.target.value })} className={inputClass}>
+                        <select
+                            value={filtros.mes}
+                            onChange={(e) => filtrar({ mes: e.target.value, dia: '' })}
+                            disabled={filtros.dia !== ''}
+                            title={filtros.dia !== '' ? 'Se está filtrando por día; borre el día para usar el mes' : undefined}
+                            className={`${inputClass} disabled:bg-slate-50 disabled:text-slate-400`}
+                        >
                             <option value="todos">TODOS</option>
                             {opciones.meses.map((m) => (
                                 <option key={m.valor} value={m.valor}>
@@ -174,6 +182,25 @@ export default function Index({ actividades, filtros, opciones }: Props) {
                                 </option>
                             ))}
                         </select>
+                    </div>
+
+                    <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-500">Día</label>
+                        <div className="flex gap-1">
+                            <input type="date" value={filtros.dia} onChange={(e) => filtrar({ dia: e.target.value })} className={inputClass} />
+                            {filtros.dia !== '' && (
+                                <button
+                                    type="button"
+                                    onClick={() => filtrar({ dia: '' })}
+                                    title="Quitar el filtro por día"
+                                    className="shrink-0 rounded-lg border border-slate-300 px-2 text-slate-500 hover:bg-slate-50"
+                                >
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                                        <path d="M18 6 6 18M6 6l12 12" />
+                                    </svg>
+                                </button>
+                            )}
+                        </div>
                     </div>
 
                     <div>

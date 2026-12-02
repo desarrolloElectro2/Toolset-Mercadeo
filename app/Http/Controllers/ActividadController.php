@@ -32,6 +32,12 @@ class ActividadController extends Controller
         return response()->json($this->actividadService->eventosCalendario($request));
     }
 
+    // JSON: actividades vencidas, de hoy y próximas a vencer (botón de alertas)
+    public function alertas()
+    {
+        return response()->json($this->actividadService->alertas());
+    }
+
     // Formulario de edición (o consulta si la actividad ya no es editable)
     public function edit(Actividad $actividad)
     {

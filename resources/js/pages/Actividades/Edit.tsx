@@ -6,6 +6,7 @@ import EstadoActividad from '@/components/actividades/EstadoActividad';
 import EvidenciasActividad, { Evidencia } from '@/components/actividades/EvidenciasActividad';
 import LegalizacionGasto, { DatosLegalizacion } from '@/components/actividades/LegalizacionGasto';
 import ProspectosActividad, { ProspectosDelDia } from '@/components/actividades/ProspectosActividad';
+import PuntoSateliteCampo from '@/components/actividades/PuntoSateliteCampo';
 import ResponsableEvento from '@/components/actividades/ResponsableEvento';
 import PestanasActividades from '@/components/actividades/PestanasActividades';
 import Campo, { inputClass } from '@/components/Campo';
@@ -14,7 +15,22 @@ import Seccion from '@/components/Seccion';
 import SelectBuscable from '@/components/SelectBuscable';
 import { useCan } from '@/hooks/useCan';
 import AppLayout from '@/layouts/AppLayout';
-import { AsesoresManager, DetalleDia, EmpleadoManager, EstadoCatalogo, Item, Persona, ProductoInventario, TITULOS_ASESORES } from '@/types/actividades';
+import {
+    AsesoresManager,
+    cambiosPorPunto,
+    cambiosPorTipo,
+    DetalleDia,
+    EmpleadoManager,
+    EstadoCatalogo,
+    GRUPO_SATELITE,
+    Item,
+    mensajePunto,
+    Persona,
+    ProductoInventario,
+    PuntoSatelite,
+    responsablesDelPunto,
+    TITULOS_ASESORES,
+} from '@/types/actividades';
 import { url } from '@/lib/url';
 
 interface Props {
@@ -24,6 +40,7 @@ interface Props {
         estado: string;
         actividad_tipo_id: string;
         ciudad_id: string;
+        punto_satelite: string; // codagen del punto (actividad en punto satélite)
         tipo_responsable: string;
         responsable_evento_id: string; // cédula del empleado en Manager
     };
@@ -57,6 +74,8 @@ interface Props {
     asesoresManagerError: string | null;
     /** Id del tipo de actividad => grupo de asesores de Manager; los demás usan toolset_perf */
     gruposAsesores: Record<string, string>;
+    /** Puntos satélite de la agencia (el guardado incluye sus asesores y responsable guardados) */
+    puntosSatelite: PuntoSatelite[];
     evidencias: Evidencia[];
     legalizacion: DatosLegalizacion;
     /** Solo cuando la actividad está finalizada */
@@ -72,13 +91,14 @@ function Dato({ etiqueta, valor }: { etiqueta: string; valor: string }) {
     );
 }
 
-export default function Edit({ actividad, programacion, ejecucion, editable, presupuestoAutorizado, tipos, checklist, asesores, municipios, inventario, inventarioError, historial, estados, tiposResponsable, responsablesAgencia, responsablesError, asesoresManager, asesoresManagerError, gruposAsesores, evidencias, legalizacion, prospectos }: Props) {
+export default function Edit({ actividad, programacion, ejecucion, editable, presupuestoAutorizado, tipos, checklist, asesores, municipios, inventario, inventarioError, historial, estados, tiposResponsable, responsablesAgencia, responsablesError, asesoresManager, asesoresManagerError, gruposAsesores, puntosSatelite, evidencias, legalizacion, prospectos }: Props) {
     const can = useCan();
     const soloLectura = !editable || !can('act_edit');
 
     const { data, setData, put, processing, errors } = useForm({
         actividad_tipo_id: actividad.actividad_tipo_id,
         ciudad_id: actividad.ciudad_id,
+        punto_satelite: actividad.punto_satelite,
         tipo_responsable: actividad.tipo_responsable,
         responsable_evento_id: actividad.responsable_evento_id,
         productos: actividad.productos,
@@ -91,15 +111,13 @@ export default function Edit({ actividad, programacion, ejecucion, editable, pre
     const diaSemana = new Date(anio, mes - 1, dia).toLocaleDateString('es-CO', { weekday: 'long' });
     const fecha = `${String(dia).padStart(2, '0')}/${String(mes).padStart(2, '0')}/${anio}`;
 
-    // En agencia y en correría los asesores salen de Manager (planta / externos); en los demás tipos, de toolset_perf
+    // En agencia y en correría los asesores salen de Manager (planta / externos); en punto satélite, solo el asesor
+    // de planta del punto escogido; en los demás tipos, de toolset_perf
     const grupo = gruposAsesores[data.actividad_tipo_id];
+    const satelite = grupo === GRUPO_SATELITE;
+    const punto = puntosSatelite.find((p) => p.codigo === data.punto_satelite);
     const cambiarTipo = (tipo: string) =>
-        // Al cambiar de lista de asesores se quitan los escogidos (son personas distintas)
-        setData((prev) =>
-            gruposAsesores[tipo] === gruposAsesores[prev.actividad_tipo_id]
-                ? { ...prev, actividad_tipo_id: tipo }
-                : { ...prev, actividad_tipo_id: tipo, asesores: [] },
-        );
+        setData((prev) => ({ ...prev, actividad_tipo_id: tipo, ...cambiosPorTipo(gruposAsesores[prev.actividad_tipo_id], gruposAsesores[tipo]) }));
 
     const guardar = (e: FormEvent) => {
         e.preventDefault();
@@ -176,15 +194,27 @@ export default function Edit({ actividad, programacion, ejecucion, editable, pre
                             />
                         </Campo>
 
+                        {satelite && (
+                            <PuntoSateliteCampo
+                                puntos={puntosSatelite}
+                                valor={data.punto_satelite}
+                                onChange={(p) => setData((prev) => ({ ...prev, ...cambiosPorPunto(p) }))}
+                                error={errores.punto_satelite}
+                                soloLectura={soloLectura}
+                            />
+                        )}
+
                         <ResponsableEvento
                             tipos={tiposResponsable}
-                            responsables={responsablesAgencia}
-                            mensaje={responsablesError}
+                            responsables={satelite ? responsablesDelPunto(punto) : responsablesAgencia}
+                            mensaje={satelite ? mensajePunto(punto) : responsablesError}
+                            mensajeVacio={satelite ? mensajePunto(punto) : undefined}
                             tipo={data.tipo_responsable}
                             responsable={data.responsable_evento_id}
                             onChange={(cambios) => setData((prev) => ({ ...prev, ...cambios }))}
                             error={(campo) => errores[campo]}
                             soloLectura={soloLectura}
+                            tipoFijo={satelite}
                         />
                     </div>
 
@@ -193,9 +223,17 @@ export default function Edit({ actividad, programacion, ejecucion, editable, pre
                         onChange={(cambios) => setData((prev) => ({ ...prev, ...cambios }))}
                         inventario={inventarioError ? null : inventario}
                         mensajeInventario={inventarioError}
-                        asesores={grupo ? (asesoresManager[grupo] ?? []) : asesores}
+                        asesores={satelite ? (punto?.asesores ?? []) : grupo ? (asesoresManager[grupo] ?? []) : asesores}
                         tituloAsesores={grupo ? TITULOS_ASESORES[grupo] : 'Asesores'}
-                        mensajeAsesores={grupo && !soloLectura && asesoresManager[grupo] === null ? asesoresManagerError : undefined}
+                        mensajeAsesores={
+                            soloLectura
+                                ? undefined
+                                : satelite
+                                  ? mensajePunto(punto)
+                                  : grupo && asesoresManager[grupo] === null
+                                    ? asesoresManagerError
+                                    : undefined
+                        }
                         checklist={checklist}
                         error={(campo) => errores[campo]}
                         soloLectura={soloLectura}
@@ -228,11 +266,11 @@ export default function Edit({ actividad, programacion, ejecucion, editable, pre
                     estados={estados}
                 />
 
+                <EvidenciasActividad actividadId={actividad.id} evidencias={evidencias} puedeCargar={can('act_edit')} />
+
                 {prospectos && <ProspectosActividad datos={prospectos} />}
 
                 <LegalizacionGasto actividadId={actividad.id} agencia={programacion.agencia} datos={legalizacion} puedeCargar={can('act_edit')} />
-
-                <EvidenciasActividad actividadId={actividad.id} evidencias={evidencias} puedeCargar={can('act_edit')} />
 
                 <Seccion titulo="Historial">
                     {historial.length === 0 ? (

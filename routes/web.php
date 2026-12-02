@@ -7,6 +7,8 @@ use App\Http\Controllers\ConfiguracionController;
 use App\Http\Controllers\EjecucionActividadController;
 use App\Http\Controllers\EstadoActividadController;
 use App\Http\Controllers\EvidenciaActividadController;
+use App\Http\Controllers\FrecuenciaPromotoriaController;
+use App\Http\Controllers\HomeController;
 use App\Http\Controllers\LegalizacionActividadController;
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\PerfilController;
@@ -26,7 +28,8 @@ Route::middleware('guest')->group(function () {
 Route::middleware('auth')->group(function () {
     Route::post('/logout', [LoginController::class, 'logout'])->name('logout');
 
-    Route::get('/', fn () => Inertia::render('Home'))->name('home');
+    // Gráficos de mercadeo (el controlador solo los envía con acc_reportes)
+    Route::get('/', [HomeController::class, 'index'])->name('home');
 
     // Actividades
     Route::prefix('actividades')->name('actividades.')->group(function () {
@@ -34,6 +37,9 @@ Route::middleware('auth')->group(function () {
             ->middleware('can:act_list')->name('index');
 
         // Calendario (la página y los eventos del rango visible en JSON)
+        // Alertas: actividades vencidas, de hoy y próximas a vencer (JSON para el modal)
+        Route::get('/alertas', [ActividadController::class, 'alertas'])
+            ->middleware('can:act_list')->name('alertas');
         Route::get('/calendario', [ActividadController::class, 'calendario'])
             ->middleware('can:act_list')->name('calendario');
         Route::get('/calendario/eventos', [ActividadController::class, 'eventos'])
@@ -97,6 +103,7 @@ Route::middleware('auth')->group(function () {
     Route::prefix('promotoria')->name('promotoria.')->middleware('can:acc_promotoria')->group(function () {
         Route::get('/', [PromotoriaController::class, 'index'])->middleware('can:vis_show')->name('index');
         Route::get('/calendario', [PromotoriaController::class, 'calendario'])->middleware('can:vis_show')->name('calendario');
+        Route::get('/frecuencia', [FrecuenciaPromotoriaController::class, 'index'])->middleware('can:vis_show')->name('frecuencia');
 
         Route::middleware('can:vis_create')->group(function () {
             Route::get('/crear', [PromotoriaController::class, 'create'])->name('create');
@@ -113,6 +120,10 @@ Route::middleware('auth')->group(function () {
             Route::delete('/{programacion}', [PromotoriaController::class, 'destroy'])->whereNumber('programacion')->name('destroy');
             Route::delete('/visitas/{visita}', [PromotoriaController::class, 'destroyVisita'])->whereNumber('visita')->name('visitas.destroy');
         });
+
+        // Cumplimiento de cada visita (el promotor dueño, el día de la visita, con la ubicación del dispositivo)
+        Route::post('/visitas/{visita}/cumplimiento', [PromotoriaController::class, 'cumplir'])
+            ->whereNumber('visita')->middleware('can:vis_cierre')->name('visitas.cumplir');
 
         // Cierre del plan de trabajo: vis_cierre (el promotor, sus planes) o vis_cierre_todos (consulta de todos);
         // el servicio valida cuál aplica y que solo el promotor dueño del plan lo pueda cerrar

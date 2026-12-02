@@ -47,6 +47,223 @@ class ProspectosActividadService
     }
 
     /**
+     * Estados de perfilación (estadoper.estadonom) que cuenta el reporte de actividades: clave de la columna => nombre.
+     */
+    public const ESTADOS_PERFILACION = [
+        'viableTradicional' => 'VIABLE TRADICIONAL',
+        'viableVirtual'     => 'VIABLE VIRTUAL',
+        'viablePresencial'  => 'VIABLE PRESENCIAL + FIRMA',
+        'enEspera'          => 'EN ESPERA',
+    ];
+
+    /**
+     * Para el reporte de actividades, por lote. Por cada actividad, con lo que crearon sus asesores el día de la
+     * actividad (mismo criterio que delDia):
+     *  - prospectos / perfilados: prospectos y cuántos están HOY en un estado de seguimiento "perfilado"
+     *    (toolset_perf no guarda cuándo cambió el estado del prospecto).
+     *  - perfilaciones y, por cada estado de ESTADOS_PERFILACION, cuántas pasaron ALGUNA VEZ a ese estado
+     *    (histórico perfila_historicos, tipo 'analisis', más el estado actual). Una perfilación que estuvo EN ESPERA
+     *    y luego quedó VIABLE suma en las dos columnas.
+     *
+     * Además, para los gráficos de Reportes:
+     *  - posibles: perfilaciones que llegaron a algún estado VIABLE (posible venta).
+     *  - ventas:   perfilaciones con número de factura en toolset_perf (venta concretada).
+     *  - asesores: por cada asesor de la actividad, sus prospectos y perfilaciones por resultado (una perfilación
+     *    se atribuye al primer asesor que la creó, la tiene asignada o la vendió).
+     *
+     * @param  Collection<int, Actividad>  $actividades
+     * @return array<int, array<string, mixed>> por id de actividad: prospectos, perfilados, perfilaciones, posibles, ventas,
+     *                                          las claves de ESTADOS_PERFILACION y asesores
+     */
+    public function conteosPorActividad(Collection $actividades): array
+    {
+        $vacio = ['prospectos' => 0, 'perfilados' => 0, 'perfilaciones' => 0, 'posibles' => 0, 'ventas' => 0]
+            + array_fill_keys(array_keys(self::ESTADOS_PERFILACION), 0) + ['asesores' => []];
+        $resultado = $actividades->mapWithKeys(fn ($a) => [$a->id => $vacio])->all();
+
+        $asesores = $this->asesoresPorActividad($actividades);
+        if ($asesores === []) {
+            return $resultado;
+        }
+
+        $dias = $actividades->mapWithKeys(fn ($a) => [$a->id => Carbon::parse($a->fecha)->toDateString()]);
+        $rango = [Carbon::parse($dias->min())->startOfDay(), Carbon::parse($dias->max())->endOfDay()];
+        $codusers = collect($asesores)->pluck('codusers')->flatten()->unique()->values()->all();
+        $vendedores = collect($asesores)->pluck('vendedores')->flatten()->unique()->values()->all();
+
+        $prospectos = $this->prospectosPorAsesorYDia($codusers, $rango);
+        [$perfilaciones, $estados] = $this->perfilacionesDelRango($codusers, $vendedores, $rango);
+        $viables = ['viableTradicional', 'viableVirtual', 'viablePresencial'];
+
+        foreach ($asesores as $id => $actividad) {
+            $dia = $dias[$id];
+            $porAsesor = [];
+
+            foreach ($actividad['asesores'] as $clave => $asesor) {
+                $porAsesor[$clave] = ['nombre' => $asesor['nombre'], 'prospectos' => 0, 'perfilaciones' => 0, 'ventas' => 0, 'posibles' => 0, 'enEspera' => 0, 'otras' => 0];
+                foreach ($asesor['codusers'] as $coduser) {
+                    $p = $prospectos->get("{$coduser}|{$dia}");
+                    $porAsesor[$clave]['prospectos'] += (int) ($p->total ?? 0);
+                    $resultado[$id]['prospectos'] += (int) ($p->total ?? 0);
+                    $resultado[$id]['perfilados'] += (int) ($p->perfilados ?? 0);
+                }
+            }
+
+            // Una perfilación es de la actividad si la creó, tiene asignada o vendió alguno de sus asesores ese día
+            foreach ($perfilaciones as $p) {
+                if ($p->perfecnew !== $dia) {
+                    continue;
+                }
+                $clave = collect($actividad['asesores'])->search(fn ($a) => in_array((string) $p->user_new, $a['codusers'], true)
+                    || in_array((string) $p->vendedor_id, $a['codusers'], true)
+                    || in_array(trim((string) $p->pervende), $a['vendedores'], true));
+                if ($clave === false) {
+                    continue;
+                }
+
+                $pasoPor = $estados[$p->codper] ?? [];
+                $resultado[$id]['perfilaciones']++;
+                foreach ($pasoPor as $estado) {
+                    $resultado[$id][$estado]++;
+                }
+                $esVenta = trim((string) $p->factura) !== '';
+                $esPosible = array_intersect($pasoPor, $viables) !== [];
+                $resultado[$id]['ventas'] += $esVenta ? 1 : 0;
+                $resultado[$id]['posibles'] += $esPosible ? 1 : 0;
+
+                // Resultado de la perfilación para el asesor: venta > posible venta > en espera > otro estado
+                $porAsesor[$clave]['perfilaciones']++;
+                $porAsesor[$clave][match (true) {
+                    $esVenta                         => 'ventas',
+                    $esPosible                       => 'posibles',
+                    in_array('enEspera', $pasoPor, true) => 'enEspera',
+                    default                          => 'otras',
+                }]++;
+            }
+            $resultado[$id]['asesores'] = array_values($porAsesor);
+        }
+
+        return $resultado;
+    }
+
+    /**
+     * Asesores de cada actividad llevados a coduser de toolset_perf (se guardan por coduser o por cédula de Manager)
+     * y sus códigos de vendedor; en total de la actividad y por asesor.
+     *
+     * @return array<int, array{codusers: string[], vendedores: string[], asesores: array<string, array{nombre: string, codusers: string[], vendedores: string[]}>}>
+     *         solo las actividades con asesores identificados
+     */
+    private function asesoresPorActividad(Collection $actividades): array
+    {
+        if ($actividades->isEmpty()) {
+            return [];
+        }
+
+        $asesores = DB::connection('mysql')->table('actividad_asesores')
+            ->whereIn('actividad_id', $actividades->pluck('id'))->get(['actividad_id', 'coduser', 'nombre', 'vendedor_cod']);
+        if ($asesores->isEmpty()) {
+            return [];
+        }
+
+        $codigos = $asesores->pluck('coduser')->map('strval')->unique();
+        $usuarios = Usuario::query()
+            ->where(fn ($q) => $q->whereIn('coduser', $codigos)->orWhereIn('cedula', $codigos))
+            ->get(['coduser', 'cedula', 'cod_vendedor']);
+        $porCodigo = $usuarios->keyBy(fn ($u) => (string) $u->coduser)
+            ->union($usuarios->filter(fn ($u) => $u->cedula)->keyBy(fn ($u) => (string) $u->cedula));
+
+        return $asesores->groupBy('actividad_id')->map(function ($filas) use ($porCodigo) {
+            $porAsesor = $filas->mapWithKeys(function ($f) use ($porCodigo) {
+                $usuario = $porCodigo[(string) $f->coduser] ?? null;
+
+                return [(string) ($usuario->coduser ?? $f->coduser) => [
+                    'nombre'     => trim((string) $f->nombre) !== '' ? trim((string) $f->nombre) : (string) $f->coduser,
+                    'codusers'   => $usuario ? [(string) $usuario->coduser] : [],
+                    'vendedores' => collect([$f->vendedor_cod, $usuario->cod_vendedor ?? null])
+                        ->map(fn ($v) => trim((string) $v))->filter()->unique()->values()->all(),
+                ]];
+            })->filter(fn ($a) => $a['codusers'] !== [] || $a['vendedores'] !== []);
+
+            return [
+                'codusers'   => $porAsesor->pluck('codusers')->flatten()->unique()->values()->all(),
+                'vendedores' => $porAsesor->pluck('vendedores')->flatten()->unique()->values()->all(),
+                'asesores'   => $porAsesor->all(),
+            ];
+        })->filter(fn ($a) => $a['asesores'] !== [])->all();
+    }
+
+    /** Prospectos por asesor y día ("coduser|Y-m-d"): total y cuántos están hoy en un estado "perfilado" */
+    private function prospectosPorAsesorYDia(array $codusers, array $rango): Collection
+    {
+        if ($codusers === []) {
+            return collect();
+        }
+
+        $perfilado = DB::connection('toolset_perf')->table('seguimiento_estados')->where('perfilado', 1)->pluck('id')
+            ->map(fn ($id) => (int) $id)->all();
+
+        return DB::connection('toolset_perf')->table('prospectos')
+            ->whereIn('user_new', $codusers)
+            ->whereBetween('created_at', $rango)
+            ->selectRaw('user_new, date(created_at) as dia, count(*) as total')
+            ->selectRaw($perfilado !== [] ? 'sum(seguimiento_estado_id in ('.implode(',', $perfilado).')) as perfilados' : '0 as perfilados')
+            ->groupBy('user_new', 'dia')
+            ->get()
+            ->keyBy(fn ($c) => "{$c->user_new}|{$c->dia}");
+    }
+
+    /**
+     * Perfilaciones del rango de los asesores y, por codper, las claves de ESTADOS_PERFILACION por las que pasó.
+     *
+     * @return array{0: Collection, 1: array<int, string[]>}
+     */
+    private function perfilacionesDelRango(array $codusers, array $vendedores, array $rango): array
+    {
+        if ($codusers === [] && $vendedores === []) {
+            return [collect(), []];
+        }
+
+        $perfilaciones = DB::connection('toolset_perf')->table('perfilacion')
+            ->whereBetween('perfecnew', [$rango[0]->toDateString(), $rango[1]->toDateString()]) // tiene índice
+            ->where(fn ($q) => $q
+                ->when($codusers !== [], fn ($q) => $q->whereIn('user_new', $codusers)->orWhereIn('vendedor_id', $codusers))
+                ->when($vendedores !== [], fn ($q) => $q->orWhereIn('pervende', $vendedores)))
+            ->get(['codper', 'perfecnew', 'user_new', 'vendedor_id', 'pervende', 'estadocod', 'factura'])
+            ->unique('codper')->values();
+        if ($perfilaciones->isEmpty()) {
+            return [$perfilaciones, []];
+        }
+
+        // código de estadoper => clave de la columna
+        $claves = DB::connection('toolset_perf')->table('estadoper')
+            ->whereIn('estadonom', self::ESTADOS_PERFILACION)->pluck('estadonom', 'estadocod')
+            ->map(fn ($nombre) => array_search($nombre, self::ESTADOS_PERFILACION, true))->all();
+
+        $estados = [];
+        $marcar = function (int $codper, $codigo) use ($claves, &$estados) {
+            $clave = $claves[(int) $codigo] ?? null;
+            if ($clave !== null && ! in_array($clave, $estados[$codper] ?? [], true)) {
+                $estados[$codper][] = $clave;
+            }
+        };
+
+        // Estado actual (por si llegó a él sin dejar histórico) + cada estado al que cambió según el histórico
+        foreach ($perfilaciones as $p) {
+            $marcar((int) $p->codper, $p->estadocod);
+        }
+        foreach ($perfilaciones->pluck('codper')->chunk(1000) as $lote) {
+            DB::connection('toolset_perf')->table('perfila_historicos')
+                ->whereIn('perfilacion_id', $lote->all())
+                ->where('tipo', 'analisis')
+                ->whereIn('estado_despues', array_map('strval', array_keys($claves)))
+                ->distinct()->get(['perfilacion_id', 'estado_despues'])
+                ->each(fn ($h) => $marcar((int) $h->perfilacion_id, $h->estado_despues));
+        }
+
+        return [$perfilaciones, $estados];
+    }
+
+    /**
      * Usuarios (coduser) y códigos de vendedor de los asesores, y el nombre de cada asesor por coduser.
      *
      * @return array{0: string[], 1: string[], 2: array<string, string>}

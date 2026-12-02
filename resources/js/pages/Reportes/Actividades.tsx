@@ -5,7 +5,7 @@ import { IconoReporteActividades } from '@/components/Iconos';
 import AppLayout from '@/layouts/AppLayout';
 import { url } from '@/lib/url';
 
-type Tipo = 'general' | 'cumplimiento';
+type Tipo = 'general' | 'cumplimiento' | 'presupuesto';
 type Filtros = { tipo: Tipo; desde: string; hasta: string; regional: string; agencia: string };
 
 interface Props {
@@ -17,6 +17,8 @@ interface Props {
 const AYUDA: Record<Tipo, string> = {
     general: 'Cada actividad con su responsable, asesores, productos y presupuesto.',
     cumplimiento: 'Programadas vs. cumplidas por regional, agencia y mes. Cumplida = en FIN ACTIVIDAD; las anuladas no cuentan: % = cumplidas ÷ (programadas − anuladas).',
+    presupuesto:
+        'Presupuesto autorizado por regional, agencia y punto satélite (sin las anuladas), con subtotal por regional: % de la regional, % del total y promedio por actividad con presupuesto.',
 };
 
 // Primer y último día del mes actual ("YYYY-MM-DD"), para empezar con un rango útil
@@ -59,6 +61,7 @@ export default function Actividades({ filtros, agencias, errors = {} }: Props) {
                         <select value={valores.tipo} onChange={(e) => setValores({ ...valores, tipo: e.target.value as Tipo })} className={inputClass}>
                             <option value="general">General</option>
                             <option value="cumplimiento">Cumplimiento</option>
+                            <option value="presupuesto">Presupuesto por regional</option>
                         </select>
                     </Campo>
                     <Campo etiqueta="Regional">

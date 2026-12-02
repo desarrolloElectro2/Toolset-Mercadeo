@@ -7,10 +7,12 @@ interface Props {
     onCerrar: () => void;
     /** Mientras se guarda no se cierra con Escape ni clic afuera */
     bloqueado?: boolean;
+    /** Ancho máximo de la ventana (por defecto max-w-md, para formularios cortos) */
+    ancho?: string;
 }
 
 /** Ventana modal genérica (formularios cortos de crear/editar). */
-export default function Modal({ abierto, titulo, children, onCerrar, bloqueado = false }: Props) {
+export default function Modal({ abierto, titulo, children, onCerrar, bloqueado = false, ancho = 'max-w-md' }: Props) {
     useEffect(() => {
         if (!abierto) return;
         const alPresionar = (e: KeyboardEvent) => e.key === 'Escape' && !bloqueado && onCerrar();
@@ -24,7 +26,7 @@ export default function Modal({ abierto, titulo, children, onCerrar, bloqueado =
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
             <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-[2px]" onClick={() => !bloqueado && onCerrar()} />
 
-            <div role="dialog" aria-modal="true" className="relative w-full max-w-md rounded-xl bg-white shadow-2xl">
+            <div role="dialog" aria-modal="true" className={`relative w-full ${ancho} rounded-xl bg-white shadow-2xl`}>
                 <header className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
                     <h3 className="text-base font-semibold text-slate-800">{titulo}</h3>
                     <button

@@ -43,7 +43,8 @@ class ReportePresupuestoAsignadoService
     public function exportar(Request $request): StreamedResponse
     {
         $filtros = ['estado' => EstadoActividadService::PRESUPUESTO_ASIGNADO] + $this->actividadService->filtrosLista($request);
-        $nombre = 'presupuesto_asignado_'.($filtros['mes'] === 'todos' ? 'todos' : str_replace('-', '', $filtros['mes'])).'.csv';
+        $periodo = $filtros['dia'] !== '' ? $filtros['dia'] : $filtros['mes'];
+        $nombre = 'presupuesto_asignado_'.($periodo === 'todos' ? 'todos' : str_replace('-', '', $periodo)).'.csv';
 
         return response()->streamDownload(function () use ($filtros) {
             $salida = fopen('php://output', 'w');

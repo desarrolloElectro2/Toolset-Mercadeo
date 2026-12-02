@@ -14,10 +14,14 @@ interface Props {
     onChange: (cambios: { tipo_responsable?: string; responsable_evento_id?: string }) => void;
     error: (campo: string) => string | undefined;
     soloLectura?: boolean;
+    /** El tipo de responsable no se puede cambiar (actividad en punto satélite) */
+    tipoFijo?: boolean;
+    /** Aviso cuando el tipo no tiene empleados (por defecto: la agencia no tiene empleados activos para el tipo) */
+    mensajeVacio?: string;
 }
 
 /** Tipo de responsable + responsable evento (empleado de Manager) de una actividad. Se usa al crear y al editar. */
-export default function ResponsableEvento({ tipos, responsables, mensaje, tipo, responsable, onChange, error, soloLectura = false }: Props) {
+export default function ResponsableEvento({ tipos, responsables, mensaje, tipo, responsable, onChange, error, soloLectura = false, tipoFijo = false, mensajeVacio }: Props) {
     const opciones = (tipo && responsables?.[tipo]) || [];
     const nombreTipo = tipos.find((t) => t.valor === tipo)?.nombre;
 
@@ -47,6 +51,7 @@ export default function ResponsableEvento({ tipos, responsables, mensaje, tipo, 
                 <select
                     value={tipo}
                     onChange={(e) => onChange({ tipo_responsable: e.target.value, responsable_evento_id: '' })}
+                    disabled={tipoFijo}
                     className={`${inputClass} ${error('tipo_responsable') ? 'border-red-400' : ''}`}
                 >
                     <option value="">SELECCIONE</option>
@@ -69,7 +74,7 @@ export default function ResponsableEvento({ tipos, responsables, mensaje, tipo, 
                 />
                 {responsables === null && mensaje && <p className="mt-1 text-xs text-amber-700">{mensaje}</p>}
                 {responsables !== null && tipo && opciones.length === 0 && (
-                    <p className="mt-1 text-xs text-amber-700">La agencia no tiene empleados activos en Manager para {nombreTipo}.</p>
+                    <p className="mt-1 text-xs text-amber-700">{mensajeVacio ?? `La agencia no tiene empleados activos en Manager para ${nombreTipo}.`}</p>
                 )}
             </Campo>
         </>

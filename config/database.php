@@ -20,6 +20,13 @@ return [
     'default' => env('DB_CONNECTION', 'sqlite'),
 
     /*
+    | Base de datos de toolset control (autorizaciones / gastos). Está en el mismo servidor MySQL que
+    | toolset_mercadeo y se usa con la conexión 'mysql' y el nombre de la tabla completo (toolset_control.cotizaciones),
+    | para que la actividad y su autorización se guarden en una sola transacción.
+    */
+    'control' => env('DB_DATABASE_CONTROL', 'toolset_control'),
+
+    /*
     |--------------------------------------------------------------------------
     | Database Connections
     |--------------------------------------------------------------------------

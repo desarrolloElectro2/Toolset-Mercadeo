@@ -1,6 +1,7 @@
 import { Head, Link, useForm } from '@inertiajs/react';
 import { FormEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import DetalleActividad from '@/components/actividades/DetalleActividad';
+import PuntoSateliteCampo from '@/components/actividades/PuntoSateliteCampo';
 import ResponsableEvento from '@/components/actividades/ResponsableEvento';
 import PestanasActividades from '@/components/actividades/PestanasActividades';
 import Campo, { inputClass } from '@/components/Campo';
@@ -8,8 +9,23 @@ import { IconoActividades } from '@/components/Iconos';
 import Seccion from '@/components/Seccion';
 import SelectBuscable from '@/components/SelectBuscable';
 import AppLayout from '@/layouts/AppLayout';
+import { useCan } from '@/hooks/useCan';
 import { url } from '@/lib/url';
-import { AsesoresManager, DetalleDia, EmpleadoManager, Item, Persona, ProductoInventario, TITULOS_ASESORES } from '@/types/actividades';
+import {
+    AsesoresManager,
+    cambiosPorPunto,
+    cambiosPorTipo,
+    DetalleDia,
+    EmpleadoManager,
+    GRUPO_SATELITE,
+    Item,
+    mensajePunto,
+    Persona,
+    ProductoInventario,
+    PuntoSatelite,
+    responsablesDelPunto,
+    TITULOS_ASESORES,
+} from '@/types/actividades';
 
 interface DatosAgencia {
     coordinadoresRegionales: Persona[];
@@ -23,6 +39,8 @@ interface DatosAgencia {
     /** Empleados activos de la agencia en Manager por tipo (EVENTO_CORRERIA, EVENTO_AGENCIA, EVENTO_PTO_SATELITE) */
     responsablesAgencia: Record<string, EmpleadoManager[]>;
     responsablesError: string | null;
+    /** Puntos satélite de la agencia con su municipio y asesores de planta (actividad en punto satélite) */
+    puntosSatelite: PuntoSatelite[];
     inventario: ProductoInventario[];
     inventarioError: string | null;
 }
@@ -31,9 +49,20 @@ interface ActividadForm extends DetalleDia {
     fecha: string;
     actividad_tipo_id: string;
     ciudad_id: string;
+    /** codagen del punto (solo en actividad en punto satélite) */
+    punto_satelite: string;
+    /** Estado mercadeo con el que se crea: PROGRAMADA o PRESUPUESTO ASIGNADO */
+    estado: string;
     tipo_responsable: string;
     responsable_evento_id: string; // cédula del empleado en Manager
 }
+
+interface EstadoCreacion {
+    codigo: string;
+    nombre: string;
+}
+
+const PRESUPUESTO_ASIGNADO = 'PRESUPUESTO_ASIGNADO';
 
 interface AgenciaOpcion {
     codigo: string;
@@ -63,6 +92,8 @@ interface Props {
     tiposResponsable: { valor: string; nombre: string }[];
     /** Id del tipo de actividad => grupo de asesores de Manager ('planta' | 'externos'); los demás usan toolset_perf */
     gruposAsesores: Record<string, string>;
+    /** Estados con los que se puede crear la actividad: el inicial (PROGRAMADA) y PRESUPUESTO ASIGNADO */
+    estadosCreacion: EstadoCreacion[];
     /** Al llegar desde una actividad ("Agregar actividad a esta programación") */
     inicial: { regional: string; agencia_id: string; mes: string } | null;
 }
@@ -99,7 +130,10 @@ async function obtenerJson<T>(ruta: string): Promise<T> {
     return respuesta.json();
 }
 
-export default function Create({ regionales, tipos, checklist, responsables, tiposResponsable, gruposAsesores, inicial }: Props) {
+export default function Create({ regionales, tipos, checklist, responsables, tiposResponsable, gruposAsesores, estadosCreacion, inicial }: Props) {
+    // Crear con presupuesto asignado pide el mismo permiso que asignarlo desde la lista
+    const can = useCan();
+    const estadosPermitidos = estadosCreacion.filter((e) => e.codigo !== PRESUPUESTO_ASIGNADO || can('act_edit'));
     const meses = useMemo(mesesDisponibles, []);
     const { data, setData, post, processing, errors, transform } = useForm({
         regional: '',
@@ -166,7 +200,7 @@ export default function Create({ regionales, tipos, checklist, responsables, tip
             regional,
             agencia_id: '',
             coor_regional_id: '',
-            actividades: prev.actividades.map((a) => ({ ...a, ciudad_id: '', responsable_evento_id: '', productos: [], asesores: [] })),
+            actividades: prev.actividades.map((a) => ({ ...a, ciudad_id: '', punto_satelite: '', responsable_evento_id: '', productos: [], asesores: [] })),
         }));
         setAgencias([]);
         setDatosAgencia(null);
@@ -193,7 +227,7 @@ export default function Create({ regionales, tipos, checklist, responsables, tip
             ...prev,
             agencia_id: codigo,
             coor_regional_id: '',
-            actividades: prev.actividades.map((a) => ({ ...a, ciudad_id: '', responsable_evento_id: '', productos: [], asesores: [] })),
+            actividades: prev.actividades.map((a) => ({ ...a, ciudad_id: '', punto_satelite: '', responsable_evento_id: '', productos: [], asesores: [] })),
         }));
         setDatosAgencia(null);
         setErrorCarga(null);
@@ -253,11 +287,15 @@ export default function Create({ regionales, tipos, checklist, responsables, tip
             fecha: nuevaFecha,
             actividad_tipo_id: nuevoTipo,
             ciudad_id: '',
+            punto_satelite: '',
+            estado: estadosPermitidos[0]?.codigo ?? '',
             tipo_responsable: '',
             responsable_evento_id: '',
             productos: [],
             asesores: [],
             checklist: [],
+            // En punto satélite el tipo de responsable queda fijo
+            ...cambiosPorTipo(undefined, gruposAsesores[nuevoTipo]),
         };
         setData((prev) => ({
             ...prev,
@@ -297,6 +335,8 @@ export default function Create({ regionales, tipos, checklist, responsables, tip
                 fecha: a.fecha,
                 actividad_tipo_id: a.actividad_tipo_id,
                 ciudad_id: a.ciudad_id,
+                punto_satelite: a.punto_satelite,
+                estado: a.estado,
                 tipo_responsable: a.tipo_responsable,
                 responsable_evento_id: a.responsable_evento_id,
                 productos: a.productos.map((p) => ({ producto: p.producto, cantidad: p.cantidad })),
@@ -515,6 +555,7 @@ export default function Create({ regionales, tipos, checklist, responsables, tip
                                     tipos={tipos}
                                     tiposResponsable={tiposResponsable}
                                     gruposAsesores={gruposAsesores}
+                                    estados={estadosPermitidos}
                                     checklist={checklist}
                                     datosAgencia={datosAgencia}
                                     agenciaSeleccionada={!!data.agencia_id}
@@ -549,6 +590,7 @@ interface TarjetaActividadProps {
     tipos: Item[];
     tiposResponsable: { valor: string; nombre: string }[];
     gruposAsesores: Record<string, string>;
+    estados: EstadoCreacion[];
     checklist: Item[];
     datosAgencia: DatosAgencia | null;
     agenciaSeleccionada: boolean;
@@ -563,6 +605,7 @@ function TarjetaActividad({
     tipos,
     tiposResponsable,
     gruposAsesores,
+    estados,
     checklist,
     datosAgencia,
     agenciaSeleccionada,
@@ -571,15 +614,17 @@ function TarjetaActividad({
 }: TarjetaActividadProps) {
     const [fecha, diaSemana] = formatearFecha(actividad.fecha);
 
-    // En agencia y en correría los asesores salen de Manager (planta / externos); en los demás tipos, de toolset_perf
+    // En agencia y en correría los asesores salen de Manager (planta / externos); en punto satélite, solo el asesor
+    // de planta del punto escogido; en los demás tipos, de toolset_perf
     const grupo = gruposAsesores[actividad.actividad_tipo_id];
-    const cambiarTipo = (tipo: string) =>
-        // Al cambiar de lista de asesores se quitan los escogidos (son personas distintas)
-        onChange(gruposAsesores[tipo] === grupo ? { actividad_tipo_id: tipo } : { actividad_tipo_id: tipo, asesores: [] });
+    const satelite = grupo === GRUPO_SATELITE;
+    const punto = datosAgencia?.puntosSatelite.find((p) => p.codigo === actividad.punto_satelite);
+    const cambiarTipo = (tipo: string) => onChange({ actividad_tipo_id: tipo, ...cambiosPorTipo(grupo, gruposAsesores[tipo]) });
+    const totalAsignado = actividad.checklist.reduce((suma, c) => suma + (Number(c.presupuesto_asignado) || 0), 0);
 
     return (
         <div className="rounded-lg border border-blue-200 bg-white shadow-sm">
-            <div className="grid gap-3 border-b border-slate-100 p-3 md:grid-cols-[150px_1fr_1fr_auto] md:items-start">
+            <div className="grid gap-3 border-b border-slate-100 p-3 md:grid-cols-[150px_1fr_1fr_1fr_auto] md:items-start">
                 <div className="rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5">
                     <p className="text-sm font-semibold text-slate-700">{fecha}</p>
                     <p className="text-xs text-slate-500 capitalize">{diaSemana}</p>
@@ -613,6 +658,33 @@ function TarjetaActividad({
                     {error('ciudad_id') && <p className="mt-1 text-xs text-red-600">{error('ciudad_id')}</p>}
                 </div>
 
+                {/* Estado mercadeo con el que se crea; en PROGRAMADA el presupuesto se digita después editando la actividad */}
+                <div>
+                    <select
+                        value={actividad.estado}
+                        onChange={(e) => onChange({ estado: e.target.value })}
+                        title="Estado mercadeo"
+                        className={`${inputClass} ${error('estado') ? 'border-red-400' : ''}`}
+                    >
+                        {estados.map((e) => (
+                            <option key={e.codigo} value={e.codigo}>
+                                {e.nombre}
+                            </option>
+                        ))}
+                    </select>
+                    {error('estado') ? (
+                        <p className="mt-1 text-xs text-red-600">{error('estado')}</p>
+                    ) : actividad.estado === PRESUPUESTO_ASIGNADO ? (
+                        totalAsignado > 0 ? (
+                            <p className="mt-1 text-xs text-slate-500">Presupuesto: ${totalAsignado.toLocaleString('es-CO')}</p>
+                        ) : (
+                            <p className="mt-1 text-xs text-amber-700">Digite el presupuesto en el checklist.</p>
+                        )
+                    ) : (
+                        <p className="mt-1 text-xs text-slate-500">El presupuesto se puede digitar después.</p>
+                    )}
+                </div>
+
                 <button
                     type="button"
                     onClick={onQuitar}
@@ -629,16 +701,38 @@ function TarjetaActividad({
             </div>
 
             <div className="space-y-4 p-3">
-                {/* Responsable evento del día (empleado de Manager según el tipo) */}
-                <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+                {/* Responsable evento del día (empleado de Manager según el tipo); en punto satélite, el asesor de planta del punto */}
+                <div className={`grid gap-x-6 gap-y-4 ${satelite ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+                    {satelite && (
+                        <PuntoSateliteCampo
+                            puntos={datosAgencia?.puntosSatelite ?? null}
+                            valor={actividad.punto_satelite}
+                            onChange={(p) => onChange(cambiosPorPunto(p))}
+                            error={error('punto_satelite')}
+                        />
+                    )}
                     <ResponsableEvento
                         tipos={tiposResponsable}
-                        responsables={datosAgencia && !datosAgencia.responsablesError ? datosAgencia.responsablesAgencia : null}
-                        mensaje={!agenciaSeleccionada ? 'Seleccione la agencia para ver los responsables.' : datosAgencia?.responsablesError}
+                        responsables={
+                            satelite
+                                ? responsablesDelPunto(punto)
+                                : datosAgencia && !datosAgencia.responsablesError
+                                  ? datosAgencia.responsablesAgencia
+                                  : null
+                        }
+                        mensaje={
+                            !agenciaSeleccionada
+                                ? 'Seleccione la agencia para ver los responsables.'
+                                : satelite
+                                  ? datosAgencia && mensajePunto(punto)
+                                  : datosAgencia?.responsablesError
+                        }
+                        mensajeVacio={satelite ? mensajePunto(punto) : undefined}
                         tipo={actividad.tipo_responsable}
                         responsable={actividad.responsable_evento_id}
                         onChange={onChange}
                         error={error}
+                        tipoFijo={satelite}
                     />
                 </div>
 
@@ -649,14 +743,18 @@ function TarjetaActividad({
                     mensajeInventario={
                         !agenciaSeleccionada ? 'Seleccione la agencia para ver su inventario.' : (datosAgencia?.inventarioError ?? 'Cargando inventario...')
                     }
-                    asesores={(grupo ? datosAgencia?.asesoresManager[grupo] : datosAgencia?.asesores) ?? []}
+                    asesores={(satelite ? punto?.asesores : grupo ? datosAgencia?.asesoresManager[grupo] : datosAgencia?.asesores) ?? []}
                     tituloAsesores={grupo ? TITULOS_ASESORES[grupo] : 'Asesores'}
                     mensajeAsesores={
                         !agenciaSeleccionada
                             ? 'Seleccione la agencia para ver sus asesores.'
-                            : grupo && datosAgencia && datosAgencia.asesoresManager[grupo] === null
-                              ? datosAgencia.asesoresManagerError
-                              : undefined
+                            : satelite
+                              ? datosAgencia
+                                  ? mensajePunto(punto)
+                                  : undefined
+                              : grupo && datosAgencia && datosAgencia.asesoresManager[grupo] === null
+                                ? datosAgencia.asesoresManagerError
+                                : undefined
                     }
                     checklist={checklist}
                     error={error}

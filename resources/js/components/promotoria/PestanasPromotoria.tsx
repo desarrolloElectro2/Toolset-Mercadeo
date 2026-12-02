@@ -7,6 +7,7 @@ const pestanas: { label: string; href: string; permiso: string | string[] }[] = 
     { label: 'Nueva programación', href: '/promotoria/crear', permiso: 'vis_create' },
     { label: 'Lista Promotorias', href: '/promotoria', permiso: 'vis_show' },
     { label: 'Calendario', href: '/promotoria/calendario', permiso: 'vis_show' },
+    { label: 'Frecuencia de visitas', href: '/promotoria/frecuencia', permiso: 'vis_show' },
     { label: 'Cierre plan de trabajo', href: '/promotoria/cierre', permiso: ['vis_cierre', 'vis_cierre_todos'] },
 ];
 

@@ -27,6 +27,7 @@ class LegalizacionActividadService
     public function __construct(
         private ArchivoService $archivoService,
         private PresupuestoActividadService $presupuestoService,
+        private AutorizacionControlService $controlService,
     ) {
     }
 
@@ -47,6 +48,8 @@ class LegalizacionActividadService
             'autorizado'    => $this->totalAutorizado($actividad),
             'legalizado'    => $this->totalLegalizado($actividad),
             'conceptos'     => $this->conceptosDisponibles($actividad),
+            // Gasto enviado a toolset control al finalizar: estado y datos de causación (tipo y número de documento, factura)
+            'control'       => $this->controlService->datosLegalizacion($actividad),
             'registros'     => $legalizaciones->map(fn ($l) => [
                 'id'        => (int) $l->id,
                 'detalle'   => $l->detalle,

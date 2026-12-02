@@ -68,6 +68,22 @@ class EstadoActividadService
     }
 
     // Si se puede editar lo planeado; un código que ya no existe en la matriz no se deja editar
+    /**
+     * Estados que se pueden escoger al crear una actividad: el inicial (PROGRAMADA) y PRESUPUESTO ASIGNADO.
+     * Con PROGRAMADA la actividad se edita después para digitar el presupuesto.
+     *
+     * @return array<int, array{codigo: string, nombre: string}>
+     */
+    public function estadosAlCrear(): array
+    {
+        return collect([$this->codigoInicial(), self::PRESUPUESTO_ASIGNADO])
+            ->unique()
+            ->map(fn (string $codigo) => $this->porCodigo($codigo))
+            ->filter()
+            ->map(fn (ActividadEstado $e) => ['codigo' => $e->codigo, 'nombre' => $e->nombre])
+            ->values()->all();
+    }
+
     public function esEditable(string $codigo): bool
     {
         return (bool) $this->porCodigo($codigo)?->editable;

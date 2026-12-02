@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\PromotoriaProgramacion;
 use App\Models\PromotoriaVisita;
+use App\Services\CumplimientoVisitaService;
 use App\Services\PromotoriaService;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -11,7 +12,7 @@ use Inertia\Inertia;
 // El controlador solo recibe la petición, llama al servicio y responde.
 class PromotoriaController extends Controller
 {
-    public function __construct(private PromotoriaService $promotoriaService)
+    public function __construct(private PromotoriaService $promotoriaService, private CumplimientoVisitaService $cumplimientoService)
     {
     }
 
@@ -77,6 +78,18 @@ class PromotoriaController extends Controller
         }
 
         return back()->with('mensaje', 'Visita eliminada.');
+    }
+
+    // Cumplimiento de la visita: guarda cuándo, quién y la ubicación del dispositivo
+    public function cumplir(Request $request, PromotoriaVisita $visita)
+    {
+        try {
+            $this->cumplimientoService->cumplir($request, $visita);
+        } catch (\DomainException $e) {
+            return back()->with('alerta', $e->getMessage());
+        }
+
+        return back()->with('mensaje', 'Cumplimiento de la visita registrado con su ubicación.');
     }
 
     // JSON: agencias principales de la regional (select dependiente)

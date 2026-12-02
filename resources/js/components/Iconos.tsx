@@ -34,6 +34,13 @@ export const IconoActividades = ({ tamano }: { tamano?: number }) => (
     </Icono>
 );
 
+export const IconoAlertas = ({ tamano }: { tamano?: number }) => (
+    <Icono tamano={tamano}>
+        <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+        <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </Icono>
+);
+
 export const IconoPromotoria = ({ tamano }: { tamano?: number }) => (
     <Icono tamano={tamano}>
         <path d="M20 10c0 4.99-5.54 10.19-7.4 11.8a1 1 0 0 1-1.2 0C9.54 20.19 4 14.99 4 10a8 8 0 0 1 16 0" />

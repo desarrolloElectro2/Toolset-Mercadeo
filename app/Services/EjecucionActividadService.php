@@ -21,6 +21,10 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
  *  - permiso:              el que exige el código para cada estado (EstadoActividadService::permiso)
  *  - presupuesto:          a PRESUPUESTO ASIGNADO / AUTORIZADO con las reglas de PresupuestoActividadService;
  *                          al autorizar, el presupuesto asignado pasa al autorizado
+ *  - toolset control:      al pasar a FIN ACTIVIDAD se crea un gasto (autorización) en control por cada elemento del
+ *                          checklist con valor; al anular la actividad o sacarla de FIN ACTIVIDAD se anulan allá los
+ *                          que sigan PENDIENTES
+ *                          (AutorizacionControlService)
  * Lo que la actividad ya tiene (horas, foto, archivo) no se vuelve a pedir; si se envía, se reemplaza.
  * Dejando el mismo estado solo se actualizan las observaciones generales.
  */
@@ -33,6 +37,7 @@ class EjecucionActividadService
         private EstadoActividadService $estadoService,
         private MarcaFotoService $marcaFotoService,
         private PresupuestoActividadService $presupuestoService,
+        private AutorizacionControlService $controlService,
     ) {
     }
 
@@ -63,6 +68,18 @@ class EjecucionActividadService
         }
 
         $motivo = $this->presupuestoService->motivoRechazo($actividad, $estado->codigo);
+
+        // Al finalizar se crea su gasto en toolset control: el tipo de actividad debe tener concepto
+        if ($motivo === null && $estado->requiere_fin) {
+            $motivo = $this->controlService->motivoNoEnviable($actividad);
+        }
+
+        // Sacarla de FIN ACTIVIDAD (a otro estado que no sea anular) anula su gasto en control: solo si allá sigue PENDIENTE
+        $anulada = $estado->codigo === EstadoActividadService::ANULADA;
+        $saleDeFin = ! $estado->requiere_fin && ! $anulada && $this->controlService->tieneGastos($actividad);
+        if ($motivo === null && $saleDeFin) {
+            $motivo = $this->controlService->motivoNoAnulable($actividad);
+        }
         if ($motivo !== null) {
             throw new \DomainException("La actividad #{$actividad->id} no se puede pasar a «{$estado->nombre}»: {$motivo}.");
         }
@@ -86,7 +103,12 @@ class EjecucionActividadService
                 $cambios['hora_inicio'] = $datos['hora_inicio'];
             }
             if ($request->hasFile('foto_inicio')) {
-                $archivos['foto_inicio'] = ['archivo' => $request->file('foto_inicio'), 'prefijo' => 'INICIO', 'hora' => $cambios['hora_inicio'] ?? $actividad->hora_inicio, 'titulo' => 'Foto de inicio'];
+                // Ubicación de la foto de inicio para el mapa de ejecución (antes de marcarla: la marca borra el EXIF)
+                $ubicacion = $this->marcaFotoService->coordenadas($request->file('foto_inicio'), $request);
+                $cambios['inicio_latitud'] = $ubicacion['latitud'] ?? null;
+                $cambios['inicio_longitud'] = $ubicacion['longitud'] ?? null;
+                $cambios['inicio_precision'] = $ubicacion['precision'] ?? null;
+                $archivos['foto_inicio'] =['archivo' => $request->file('foto_inicio'), 'prefijo' => 'INICIO', 'hora' => $cambios['hora_inicio'] ?? $actividad->hora_inicio, 'titulo' => 'Foto de inicio'];
             }
         }
 
@@ -108,14 +130,31 @@ class EjecucionActividadService
             throw ValidationException::withMessages(['hora_fin' => "La hora de finalización no puede ser anterior a la hora de inicio ({$inicio})."]);
         }
 
-        // Al autorizar, el presupuesto asignado pasa al autorizado (en la misma transacción del cambio de estado)
-        $alGuardar = $estado->codigo === EstadoActividadService::PRESUPUESTO_AUTORIZADO
-            ? fn () => $this->presupuestoService->copiarAutorizado($actividad)
-            : null;
+        // En la misma transacción del cambio de estado: al autorizar, el presupuesto asignado pasa al autorizado;
+        // al finalizar se crea el gasto en toolset control; al anular o sacarla de FIN ACTIVIDAD, se anula allá
+        $coduser = (string) $request->user()->coduser;
+        $historial = $this->textoHistorial($estado, $datos, $inicio, $fin);
+        $aviso = null;
+        $alGuardar = function () use ($actividad, $estado, $coduser, $anulada, $saleDeFin, $historial, &$aviso) {
+            if ($estado->codigo === EstadoActividadService::PRESUPUESTO_AUTORIZADO) {
+                $this->presupuestoService->copiarAutorizado($actividad);
+            }
+            if ($estado->requiere_fin && ($ids = $this->controlService->crear($actividad, $coduser)) !== []) {
+                $lista = implode(', ', array_map(fn ($id) => "#{$id}", $ids));
+                $aviso = count($ids) === 1
+                    ? "Se creó el gasto (autorización {$lista}) en toolset control."
+                    : 'Se crearon '.count($ids)." gastos (autorizaciones {$lista}) en toolset control, uno por elemento del checklist.";
+            }
+            if ($anulada || $saleDeFin) {
+                $aviso = $this->controlService->anular($actividad, $coduser, $historial, desenlazar: $saleDeFin);
+            }
+        };
 
-        $this->guardar($actividad, $request, $cambios, $archivos, $this->textoHistorial($estado, $datos, $inicio, $fin), $alGuardar);
+        $this->guardar($actividad, $request, $cambios, $archivos, $historial, $alGuardar);
 
-        return "Actividad #{$actividad->id}: estado cambiado a {$estado->nombre}.";
+        $mensaje = "Actividad #{$actividad->id}: estado cambiado a {$estado->nombre}.";
+
+        return $aviso ? "{$mensaje} {$aviso}" : $mensaje;
     }
 
     // Archivo de finalización (foto o PDF) desde el disco del servidor
